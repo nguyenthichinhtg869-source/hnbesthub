@@ -1,10 +1,22 @@
 --=====================================================================
---  HN HUB  ·  KAITUN v3
---  Pet Simulator 99  ·  Update 105  (Gumball Rush)
---  Bật lên là tự làm hết: farm + Giant Rainbow + Gumball + Gift
---  + Street Party + Squishy Shop + Egg + Rank + Leaderboard
---  Cách dùng: dán cả file vào Delta / Xeno / Solara / Wave -> Execute
---  RightShift: ẩn / hiện menu
+--  HN HUB  ·  KAITUN v4  "NO-KICK"
+--  Pet Simulator 99  ·  Update 105 (Gumball Rush)
+-----------------------------------------------------------------------
+--  Bản này dựng lại phần lõi vì v3 bị đá về server (rs sv):
+--   1. BỎ HOÀN TOÀN spam RemoteEvent (v3 bắn remote rỗng mỗi 1.2s
+--      -> anti-cheat của game coi là exploit -> kick)
+--   2. Chỉ còn 1 luồng hành động duy nhất (v3 có 5 luồng cùng
+--      teleport + bắn prompt một lúc -> 20-30 cú dịch chuyển/giây)
+--   3. Mặc định KHÔNG dịch chuyển: đi bộ tới mục tiêu bằng
+--      Humanoid:MoveTo (như người chơi thật). Muốn nhanh thì bật
+--      "Dịch chuyển" trong tab AN TOÀN, tự chịu rủi ro.
+--   4. Có đồng hồ ping/FPS: ping cao hoặc vừa chết là tự nghỉ,
+--      tránh rớt mạng -> Roblox đá sang server mới.
+--   5. Menu làm lại cho điện thoại: có thanh cuộn, chữ không đè
+--      nhau, đóng ra vẫn mở lại được bằng nút tròn nhỏ.
+-----------------------------------------------------------------------
+--  Dùng: dán cả file vào Delta / Xeno / Solara / Wave -> Execute
+--  Nút tròn 🤖 (góc trái) để ẩn/hiện menu trên điện thoại.
 --=====================================================================
 
 local Players = game:GetService("Players")
@@ -12,11 +24,10 @@ local RS      = game:GetService("ReplicatedStorage")
 local WS      = game:GetService("Workspace")
 local RUN     = game:GetService("RunService")
 local UIS     = game:GetService("UserInputService")
-local TPS     = game:GetService("TeleportService")
 local VIM     = game:GetService("VirtualInputManager")
 local VU      = game:GetService("VirtualUser")
+local Stats_s = game:GetService("Stats")
 local LP      = Players.LocalPlayer
-local unpack  = table.unpack or unpack
 
 local running = true
 
@@ -24,48 +35,71 @@ local running = true
 -- CONFIG
 --=====================================================================
 local CFG = {
-    -- farm
-    farm       = true,
-    farmDelay  = 0.12,
-    farmMode   = "Both",      -- Prompt / Click / Both
-    range      = 6000,
-    -- chống kick / rs sv
-    safeMode   = true,        -- true = nhịp chậm, teleport chia bước, không spam
-    tpCooldown = 0.45,        -- giây giữa 2 lần dịch chuyển
-    maxStep    = 220,         -- stud mỗi bước nhảy (safe mode)
-    -- upd 105
-    rainbow    = true,        -- phá 10 chest Giant Rainbow theo thứ tự
-    gumball    = true,        -- quay Gumball Machine
-    anniv      = true,        -- nhận Anniversary Gift
-    party      = true,        -- bán cho collector -> đầy Street Party
-    boosts     = true,        -- bật Tier III boost trước party
-    -- shop squishy
-    store      = true,        -- stock booth + dọn khách
-    combine    = true,        -- gộp box lên Celestial
-    upgrade    = true,        -- mua upgrade / booth slot
-    -- khác
-    egg        = false,
+    kaitun     = false,      -- bật là tự làm hết
+    farm       = true,       -- phá breakable / chest
+    event      = true,       -- event 105: rainbow, gumball, gift, party, squishy
+    claim      = true,       -- nhận thưởng
+    rank       = true,       -- rebirth / rank up
+    egg        = false,      -- hatch egg (điền tên bên dưới nếu muốn)
     eggName    = "",
-    claim      = true,
-    rank       = true,
+    store      = true,       -- booth / stock / collector
+    -- an toàn
+    safeLevel  = 2,          -- 1 = chậm nhất, 2 = vừa, 3 = nhanh
+    useTP      = false,      -- DỊCH CHUYỂN: tắt = đi bộ (an toàn nhất)
+    range      = 300,        -- bán kính tìm mục tiêu (stud)
     -- nhân vật
-    speedOn    = false,
-    speedValue = 50,
-    fly        = false,
-    noclip     = false,
     antiafk    = true,
-    autoRejoin = false,
-    -- tối ưu
+    speedOn    = false,
+    speedValue = 24,
+    -- hiệu năng
     noFx       = true,
-    lowLight   = true,
+    lowLight   = false,
     hideOthers = false,
-    noRender   = false,
-    esp        = false,
-    -- leaderboard
-    lbTrack    = true,
-    lbRate     = 6,
-    climb      = true,        -- ưu tiên hành động có điểm LB
+    -- nội bộ
+    bootDelay  = 6,          -- chờ map load xong mới làm
+    pingLimit  = 420,        -- ping vượt ngưỡng này thì tự nghỉ 8s
 }
+
+local SAFE_PRESET = {
+    [1] = { gap = 1.30, range = 180 },
+    [2] = { gap = 0.85, range = 300 },
+    [3] = { gap = 0.50, range = 460 },
+}
+
+--=====================================================================
+-- STATE
+--=====================================================================
+local Stats = {
+    fps = 0, ping = 0, actions = 0, aps = 0, breaks = 0,
+    target = "-", last = "khởi động", paused = false,
+    started = os.clock(),
+}
+
+local Safe = {
+    lastAction = 0,
+    pausedUntil = 0,
+    bootUntil = os.clock() + (CFG.bootDelay or 6),
+    tpCount = 0,
+    winStart = os.clock(),
+    logs = {},
+}
+
+local function log(msg)
+    local line = os.date("%H:%M:%S") .. "  " .. tostring(msg)
+    table.insert(Safe.logs, 1, line)
+    while #Safe.logs > 8 do table.remove(Safe.logs) end
+    pcall(function() print("[HN HUB] " .. line) end)
+end
+
+local function notify(text, dur)
+    pcall(function()
+        game:GetService("StarterGui"):SetCore("SendNotification", {
+            Title = "HN Hub",
+            Text = tostring(text),
+            Duration = dur or 3,
+        })
+    end)
+end
 
 --=====================================================================
 -- UTIL
@@ -74,15 +108,32 @@ local function lower(s)
     return string.lower(tostring(s or ""))
 end
 
-local function notify(text, dur)
-    pcall(function()
-        game:GetService("StarterGui"):SetCore("SendNotification", {
-            Title = "HN Hub",
-            Text = tostring(text),
-            Duration = dur or 3
-        })
-    end)
-    pcall(function() print("[HN HUB] " .. tostring(text)) end)
+local function clamp(v, lo, hi)
+    if v < lo then return lo end
+    if v > hi then return hi end
+    return v
+end
+
+local function getChar()
+    return LP and LP.Character
+end
+
+local function getHum()
+    local c = getChar()
+    if not c then return nil end
+    return c:FindFirstChildOfClass("Humanoid")
+end
+
+local function getHRP()
+    local c = getChar()
+    if not c then return nil end
+    return c:FindFirstChild("HumanoidRootPart")
+end
+
+local function myPos()
+    local h = getHRP()
+    if h then return h.Position end
+    return Vector3.new(0, 0, 0)
 end
 
 local function hasAny(str, list)
@@ -92,143 +143,8 @@ local function hasAny(str, list)
     return false
 end
 
-local function getHRP()
-    local c = LP and LP.Character
-    if not c then return nil end
-    return c:FindFirstChild("HumanoidRootPart")
-        or c:FindFirstChild("Torso")
-        or c:FindFirstChild("UpperTorso")
-        or c:FindFirstChild("Head")
-end
-
-local function getHum()
-    local c = LP and LP.Character
-    if not c then return nil end
-    return c:FindFirstChildOfClass("Humanoid")
-end
-
-local function myPos()
-    local hrp = getHRP()
-    if hrp then return hrp.Position end
-    return Vector3.new(0, 0, 0)
-end
-
---=====================================================================
--- SAFE ENGINE  (chống kick / về lại server = "rs sv")
---=====================================================================
-local Safe = {
-    lastTp   = 0,
-    tpCount  = 0,
-    winStart = os.clock(),
-    kicked   = false,
-    reason   = "",
-    bootAt   = os.clock() + 5,   -- chờ map load xong mới farm, tránh kick ngay lúc vào
-}
-
-local function booted()
-    return os.clock() >= Safe.bootAt
-end
-
--- bắt lý do bị kick để biết có phải anti-cheat của game không
-pcall(function()
-    local oldKick = LP.Kick
-    LP.Kick = function(self, msg)
-        Safe.kicked = true
-        Safe.reason = tostring(msg or "")
-        notify("BỊ KICK: " .. Safe.reason, 10)
-        return oldKick(self, msg)
-    end
-end)
-
-local function tpWait()
-    local base = CFG.safeMode and (tonumber(CFG.tpCooldown) or 0.45) or 0.05
-    local now = os.clock()
-    if now - Safe.winStart > 5 then
-        Safe.winStart = now
-        Safe.tpCount = 0
-    end
-    -- nhảy nhiều trong 5 giây thì tự giãn thêm, tránh anti-cheat gọi tên
-    local extra = (CFG.safeMode and Safe.tpCount > 10) and 0.45 or 0
-    local gap = base + extra
-    local left = gap - (now - Safe.lastTp)
-    if left > 0 then task.wait(left) end
-    Safe.lastTp = os.clock()
-    Safe.tpCount = Safe.tpCount + 1
-end
-
-local function blink(pos)
-    local hrp = getHRP()
-    if not hrp or not pos then return false end
-    local dist = (pos - hrp.Position).Magnitude
-    if dist < 4 then return true end
-
-    -- safe mode: đi xa thì chia nhiều bước nhỏ thay vì một cú nhảy 5000 stud
-    if CFG.safeMode and dist > (tonumber(CFG.maxStep) or 220) then
-        local from = hrp.Position
-        local steps = math.ceil(dist / (tonumber(CFG.maxStep) or 220))
-        if steps > 12 then steps = 12 end
-        local dirv = pos - from
-        for i = 1, steps do
-            local h = getHRP()
-            if not h then return false end
-            local target = from + dirv * (i / steps)
-            tpWait()
-            pcall(function()
-                h.CFrame = CFrame.new(target + Vector3.new(0, 3.2, 0))
-                h.AssemblyLinearVelocity = Vector3.zero
-            end)
-            task.wait(CFG.safeMode and 0.06 or 0.01)
-        end
-        return true
-    end
-
-    tpWait()
-    return pcall(function()
-        hrp.CFrame = CFrame.new(pos + Vector3.new(0, 3.2, 0))
-        hrp.AssemblyLinearVelocity = Vector3.zero
-    end)
-end
-
-local function farmSleep()
-    local d = tonumber(CFG.farmDelay) or 0.12
-    if CFG.safeMode and d < 0.12 then d = 0.12 end
-    task.wait(d)
-end
-
-local function clickAt(worldPos)
-    local cam = WS.CurrentCamera
-    if not cam or not worldPos then return false end
-    local sp, onScreen = cam:WorldToViewportPoint(worldPos)
-    if not onScreen then return false end
-    pcall(function()
-        VIM:SendMouseButtonEvent(sp.X, sp.Y, 0, true, game, 0)
-        task.wait(0.02)
-        VIM:SendMouseButtonEvent(sp.X, sp.Y, 0, false, game, 0)
-    end)
-    return true
-end
-
-local function getStat(key)
-    local roots = {}
-    if LP then
-        roots = { LP:FindFirstChild("leaderstats"), LP:FindFirstChild("Currencies"), LP:FindFirstChild("Stats"), LP:FindFirstChild("Data") }
-    end
-    for i = 1, #roots do
-        local r = roots[i]
-        if r then
-            for _, v in pairs(r:GetChildren()) do
-                if string.find(lower(v.Name), key, 1, true) then
-                    local ok, val = pcall(function() return v.Value end)
-                    if ok then return val end
-                end
-            end
-        end
-    end
-    return nil
-end
-
 local function fmt(n)
-    if type(n) ~= "number" then return tostring(n or "?") end
+    n = tonumber(n) or 0
     local s = tostring(math.floor(n))
     local out = ""
     while #s > 3 do
@@ -238,946 +154,529 @@ local function fmt(n)
     return s .. out
 end
 
---=====================================================================
--- SAVE / LOAD CONFIG (executor nào có writefile thì nhớ setting)
---=====================================================================
-local CFG_FILE = "HN_Hub_Config.json"
-local function saveCfg()
-    pcall(function()
-        if type(writefile) ~= "function" then return end
-        local parts = {}
-        for k, v in pairs(CFG) do
-            if type(v) == "boolean" then
-                parts[#parts + 1] = string.format('"%s":%s', k, tostring(v))
-            elseif type(v) == "number" then
-                parts[#parts + 1] = string.format('"%s":%s', k, tostring(v))
-            elseif type(v) == "string" then
-                parts[#parts + 1] = string.format('"%s":"%s"', k, v)
-            end
+-- lấy vị trí world của một instance (đi ngược parent tìm BasePart)
+local function posOf(inst)
+    if not inst then return nil end
+    local p = inst
+    for _ = 1, 6 do
+        if p:IsA("BasePart") then
+            local ok, pos = pcall(function() return p.Position end)
+            if ok then return pos end
+            return nil
         end
-        writefile(CFG_FILE, "{" .. table.concat(parts, ",") .. "}")
-    end)
+        p = p.Parent
+        if not p or p == WS or p == game then return nil end
+    end
+    return nil
 end
 
-local function loadCfg()
-    pcall(function()
-        if type(isfile) ~= "function" or type(readfile) ~= "function" then return end
-        if not isfile(CFG_FILE) then return end
-        local raw = readfile(CFG_FILE)
-        if type(raw) ~= "string" or raw == "" then return end
-        for k, v in string.gmatch(raw, '"([%w_]+)":([%w%.%-" ]+)') do
-            local cur = CFG[k]
-            if type(cur) == "boolean" then
-                CFG[k] = (v == "true")
-            elseif type(cur) == "number" then
-                CFG[k] = tonumber(v) or cur
-            elseif type(cur) == "string" then
-                CFG[k] = string.gsub(v, '"', "")
-            end
-        end
-    end)
-end
-loadCfg()
-
 --=====================================================================
--- STATS
---=====================================================================
-local Stats = {
-    fps      = 0,
-    actions  = 0,
-    aps      = 0,
-    breaks   = 0,
-    sales    = 0,
-    hatches  = 0,
-    tokens   = 0,
-    last     = "khởi động",
-    target   = "-",
-    started  = os.clock(),
-}
-getgenv().HN_Hub = getgenv().HN_Hub or {}
-getgenv().HN_Hub.CFG = CFG
-getgenv().HN_Hub.Stats = Stats
-
---=====================================================================
--- KEYWORDS
+-- TỪ KHOÁ NHẬN DIỆN OBJECT
 --=====================================================================
 local KW = {
-    anniv  = { "anniversary", "anniv", "3year", "birthday", "ky niem", "gift pad" },
-    gumball= { "gumball", "gum ball", "crank", "machine", "rainbow", "token" },
-    egg    = { "egg" },
-    claim  = { "claim", "reward", "mail", "daily", "season", "pass", "quest", "present", "gift" },
-    rank   = { "rebirth", "rank up", "ascend", "prestige", "evolve" },
-    store  = { "booth", "shelf", "stock", "restock", "register", "upgrade", "combine", "fuse",
-               "merge", "customer", "collector", "sell", "serve", "shop", "pedestal" },
-    event  = { "event", "party", "confetti", "balloon", "spin", "wheel", "lucky", "candy",
-               "ticket", "boss", "chest", "squishy" },
-    farm   = { "breakable", "chest", "coin", "diamond", "gem", "orb", "vault", "safe",
-               "clutter", "crate", "barrel", "pot", "boulder", "rock", "crystal", "bundle", "zone" },
+    event = { "rainbow", "gumball", "gum ball", "crank", "machine", "spin", "wheel",
+              "lucky", "candy", "ticket", "confetti", "balloon", "party", "event",
+              "anniversary", "anniv", "birthday", "gift", "present", "squishy",
+              "collector", "booth", "boss" },
+    claim = { "claim", "reward", "daily", "mail", "quest", "pass", "season",
+              "present", "gift box", "free" },
+    rank  = { "rebirth", "rank up", "ascend", "prestige", "evolve" },
+    egg   = { "egg" },
+    store = { "stock", "restock", "shelf", "register", "upgrade", "combine",
+              "fuse", "merge", "customer", "serve", "pedestal" },
+    farm  = { "breakable", "chest", "coin", "diamond", "gem", "orb", "vault",
+              "safe", "clutter", "crate", "barrel", "pot", "boulder", "rock",
+              "crystal", "bundle" },
 }
 
-local KIND_ORDER = { "anniv", "gumball", "egg", "claim", "rank", "store", "event", "farm" }
+local ORDER = { "event", "claim", "rank", "egg", "store", "farm" }
 
-local function pickKind(chain)
-    for i = 1, #KIND_ORDER do
-        local k = KIND_ORDER[i]
-        if hasAny(chain, KW[k]) then return k end
+local function kindOf(name)
+    local n = lower(name)
+    for i = 1, #ORDER do
+        local k = ORDER[i]
+        if hasAny(n, KW[k]) then return k end
     end
     return nil
 end
 
-local function chainOf(inst, depth)
-    local s = lower(inst.Name)
-    local p = inst
-    for i = 1, depth or 3 do
-        p = p.Parent
-        if not p or p == WS or p == game then break end
-        s = s .. "|" .. lower(p.Name)
-    end
-    return s
+local function enabledKind(k)
+    if k == "event" then return CFG.event end
+    if k == "claim" then return CFG.claim end
+    if k == "rank"  then return CFG.rank end
+    if k == "egg"   then return CFG.egg end
+    if k == "store" then return CFG.store end
+    if k == "farm"  then return CFG.farm end
+    return false
 end
 
 --=====================================================================
--- WORLD CACHE
+-- CACHE OBJECT (quét có giới hạn, không quét lại mỗi vòng lặp)
 --=====================================================================
-local Cache = { prompts = {}, touch = {}, count = 0, built = 0, building = false }
-
-local function promptPos(prompt)
-    local p = prompt and prompt.Parent
-    if not p then return nil end
-    if p:IsA("Attachment") then
-        local pp = p.Parent
-        if pp and pp:IsA("BasePart") then return pp.Position end
-        return nil
-    end
-    local inst = p
-    for _ = 1, 4 do
-        if inst and inst:IsA("BasePart") then return inst.Position end
-        inst = inst and inst.Parent
-    end
-    return nil
-end
+local Cache = { prompts = {}, builtAt = 0, count = 0 }
 
 local function rebuildCache()
-    if Cache.building then return end
-    Cache.building = true
-    task.spawn(function()
-        local ok, list = pcall(function() return WS:GetDescendants() end)
-        if not ok or type(list) ~= "table" then list = {} end
-        local prompts, touch = {}, {}
-        for i = 1, #list do
-            local inst = list[i]
-            local good = false
-            if inst:IsA("ProximityPrompt") then
-                local chain = chainOf(inst, 4)
-                local kind = pickKind(chain)
-                if kind then
-                    prompts[#prompts + 1] = { prompt = inst, kind = kind, name = inst.Parent and inst.Parent.Name or inst.Name }
-                    good = true
-                end
-            elseif inst:IsA("BasePart") and not good then
-                local nm = lower(inst.Name)
-                if string.find(nm, "coin", 1, true) or string.find(nm, "diamond", 1, true)
-                    or string.find(nm, "gem", 1, true) or string.find(nm, "orb", 1, true) then
-                    touch[#touch + 1] = { part = inst, kind = "farm", name = inst.Name }
+    local list = {}
+    local ok = pcall(function()
+        local desc = WS:GetDescendants()
+        -- lượt 1: ProximityPrompt (thứ dùng được thật)
+        for i = 1, #desc do
+            local d = desc[i]
+            if d:IsA("ProximityPrompt") and d.Enabled ~= false then
+                local nm = tostring(d.Parent and d.Parent.Name or "prompt")
+                local k = kindOf(nm)
+                if k then
+                    list[#list + 1] = { ref = d, name = nm, kind = k, lastUse = 0 }
                 end
             end
-            if i % 900 == 0 then task.wait() end
         end
-        Cache.prompts = prompts
-        Cache.touch = touch
-        Cache.count = #prompts
-        Cache.built = os.clock()
-        Cache.building = false
+        -- lượt 2: part có từ khoá (chỉ thêm khi còn chỗ)
+        for i = 1, #desc do
+            if #list > 3000 then break end
+            local d = desc[i]
+            if d:IsA("BasePart") and d.Parent and not d:IsA("Terrain") then
+                local nm = d.Name
+                local k = kindOf(nm)
+                if k then
+                    list[#list + 1] = { ref = d, name = nm, kind = k, lastUse = 0, isPart = true }
+                end
+            end
+        end
     end)
+    if ok then
+        Cache.prompts = list
+        Cache.builtAt = os.clock()
+        local changed = (#list ~= Cache.count)
+        Cache.count = #list
+        if changed then
+            log("quét map: " .. tostring(#list) .. " object")
+        end
+    end
 end
 
 task.spawn(function()
-    rebuildCache()
+    task.wait(2)
+    pcall(rebuildCache)
     while running do
-        task.wait(CFG.safeMode and 120 or 45)
-        if os.clock() - Cache.built > (CFG.safeMode and 110 or 40) then rebuildCache() end
+        task.wait(20)
+        pcall(rebuildCache)
     end
 end)
 
-local function nearest(kinds, maxRange)
-    local want = {}
-    if type(kinds) == "string" then want[kinds] = true else
-        for i = 1, #kinds do want[kinds[i]] = true end
-    end
+--=====================================================================
+-- CHỌN MỤC TIÊU
+--=====================================================================
+local PRIO = {}
+for i = 1, #ORDER do PRIO[ORDER[i]] = i end
+
+local function pickTarget()
     local origin = myPos()
-    local best, bestD = nil, maxRange or CFG.range
-    local list = Cache.prompts
-    for i = 1, #list do
-        local e = list[i]
-        if want[e.kind] then
-            local p = e.prompt
-            if p and p.Parent and p.Enabled ~= false then
-                local pos = promptPos(p)
-                if pos then
-                    local d = (pos - origin).Magnitude
-                    if d < bestD then best, bestD, e.lastPos = e, d, pos end
-                end
-            end
-        end
-    end
-    return best, bestD
-end
-
-local function nearestTouch(maxRange)
-    local origin = myPos()
-    local best, bestD = nil, maxRange or CFG.range
-    for i = 1, #Cache.touch do
-        local e = Cache.touch[i]
-        local p = e.part
-        if p and p.Parent then
-            local ok, pos = pcall(function() return p.Position end)
-            if ok and pos then
-                local d = (pos - origin).Magnitude
-                if d < bestD then best, bestD, e.lastPos = e, d, pos end
-            end
-        end
-    end
-    return best, bestD
-end
-
---=====================================================================
--- PROMPT ENGINE
---=====================================================================
-local function fireProximity(prompt)
-    if not prompt or not prompt.Parent then return false end
-    local genv = (type(getgenv) == "function") and getgenv() or {}
-    local fpp = genv.fireproximityprompt or fireproximityprompt
-    if type(fpp) == "function" then
-        local ok = pcall(fpp, prompt)
-        if ok then return true end
-    end
-    local ok2 = pcall(function()
-        prompt:InputHoldBegin()
-        task.wait(math.min(tonumber(prompt.HoldDuration) or 0, 0.2))
-        prompt:InputHoldEnd()
-    end)
-    return ok2
-end
-
-local function useEntry(e)
-    if not e or not e.prompt or not e.prompt.Parent then return false end
-    local pos = e.lastPos or promptPos(e.prompt)
-    if pos then
-        local hrp = getHRP()
-        if not hrp or (pos - hrp.Position).Magnitude > 6 then blink(pos) end
-    end
-    task.wait(CFG.safeMode and 0.12 or 0.02)
-    local ok = fireProximity(e.prompt)
-    if not ok and pos then clickAt(pos) end
-    Stats.actions = Stats.actions + 1
-    Stats.target = e.name
-    return ok
-end
-
---=====================================================================
--- REMOTES
---=====================================================================
-local Remotes = {}
-local FireClock = {}
-
-local function indexRemotes()
-    local out = {}
-    local roots = { RS, WS:FindFirstChild("Remotes"), WS:FindFirstChild("RemoteEvents") }
-    for i = 1, #roots do
-        local r = roots[i]
-        if r then
-            local ok, desc = pcall(function() return r:GetDescendants() end)
-            if ok and desc then
-                for j = 1, #desc do
-                    local d = desc[j]
-                    if d:IsA("RemoteEvent") or d:IsA("RemoteFunction") then
-                        out[#out + 1] = d
-                    end
-                end
-            end
-        end
-    end
-    Remotes = out
-end
-
-task.spawn(function()
-    indexRemotes()
-    while running do
-        task.wait(25)
-        pcall(indexRemotes)
-    end
-end)
-
-local function fireMatching(patterns, args, throttle)
+    local range = tonumber(CFG.range) or 300
     local now = os.clock()
-    local fired = 0
-    local gap = throttle or 0.6
-    if CFG.safeMode then gap = gap * 1.8 end
-    for i = 1, #Remotes do
-        local r = Remotes[i]
-        if r and r.Parent then
-            local nm = lower(r.Name)
-            for j = 1, #patterns do
-                if string.find(nm, patterns[j], 1, true) then
-                    local key = nm .. "#" .. tostring(j)
-                    if now - (FireClock[key] or 0) >= gap then
-                        FireClock[key] = now
-                        pcall(function()
-                            if r:IsA("RemoteEvent") then
-                                r:FireServer(unpack(args or {}))
-                            else
-                                r:InvokeServer(unpack(args or {}))
-                            end
-                        end)
-                        fired = fired + 1
+    local best, bestKind, bestDist, bestScore = nil, nil, math.huge, math.huge
+
+    for i = 1, #Cache.prompts do
+        local e = Cache.prompts[i]
+        local ref = e.ref
+        local okKind = enabledKind(e.kind)
+        if okKind and e.kind == "egg" and tostring(CFG.eggName or "") ~= "" then
+            if not string.find(lower(e.name), lower(CFG.eggName), 1, true) then okKind = false end
+        end
+        if ref and ref.Parent and okKind and (e.blockUntil or 0) < now then
+            -- làm mới vị trí mỗi 3 giây (breakable có thể đã bị phá / di chuyển)
+            if (not e.pos) or (now - (e.posAt or 0) > 3) then
+                e.pos = posOf(ref)
+                e.posAt = now
+            end
+            local pos = e.pos
+            if pos then
+                local d = (pos - origin).Magnitude
+                if d <= range then
+                    -- ưu tiên theo loại trước, gần sau
+                    local score = (PRIO[e.kind] or 99) * 10000 + d
+                    if score < bestScore then
+                        best, bestKind, bestDist, bestScore = e, e.kind, d, score
                     end
-                    break
                 end
             end
         end
     end
-    return fired
+    return best, bestDist, bestKind
 end
 
 --=====================================================================
--- TASK: FARM
+-- AN TOÀN: nhịp hành động + ping + nhân vật
 --=====================================================================
-task.spawn(function()
-    while running do
-        if CFG.farm and booted() then
-            local ok = pcall(function()
-                local e = nearest({ "farm" }, CFG.range)
-                if e then
-                    useEntry(e)
-                    Stats.breaks = Stats.breaks + 1
-                else
-                    local t = nearestTouch(CFG.range)
-                    if t and t.lastPos then
-                        blink(t.lastPos)
-                        Stats.actions = Stats.actions + 1
-                        Stats.target = t.name
-                    end
-                end
-            end)
-            if not ok then Stats.last = "farm: loi nhe" end
-        end
-        farmSleep()
-    end
-end)
+local function curGap()
+    local p = SAFE_PRESET[CFG.safeLevel] or SAFE_PRESET[2]
+    return p.gap
+end
 
---=====================================================================
--- TASK: GIANT RAINBOW (10 chest theo thứ tự) + event 105 chung
---=====================================================================
-local Rainbow = { chests = 0, lastChest = 0 }
+local function applyPreset()
+    local p = SAFE_PRESET[CFG.safeLevel] or SAFE_PRESET[2]
+    CFG.range = p.range
+end
 
+local function actionGate()
+    local now = os.clock()
+    if now < Safe.pausedUntil then return false end
+    local gap = curGap()
+    local left = gap - (now - Safe.lastAction)
+    if left > 0 then task.wait(left) end
+    Safe.lastAction = os.clock()
+    return true
+end
+
+local function pause(sec, why)
+    Safe.pausedUntil = os.clock() + (sec or 5)
+    Stats.paused = true
+    if why then log("tạm nghỉ: " .. tostring(why)) end
+end
+
+-- ping / fps / chết -> nghỉ
 task.spawn(function()
+    local frames, t0 = 0, os.clock()
+    RUN.RenderStepped:Connect(function()
+        frames = frames + 1
+    end)
     while running do
-        if CFG.rainbow then
+        pcall(function()
+            local now = os.clock()
+            if now - t0 >= 1 then
+                Stats.fps = math.floor(frames / (now - t0) + 0.5)
+                frames, t0 = 0, now
+            end
+            local ping = 0
             pcall(function()
-                -- ưu tiên chest rainbow / event
-                local e = nearest({ "gumball", "event" }, 8000)
-                if e then
-                    useEntry(e)
-                    Stats.breaks = Stats.breaks + 1
-                    if os.clock() - Rainbow.lastChest > 0.5 then
-                        Rainbow.lastChest = os.clock()
-                        Rainbow.chests = Rainbow.chests + 1
-                    end
-                else
-                    -- không thấy chest -> nhặt token/event part
-                    local t = nearestTouch(8000)
-                    if t and t.lastPos then blink(t.lastPos) end
-                end
-                -- bắn remote event/token (giãn cách)
-                fireMatching({ "event", "rainbow", "token", "chest", "spin", "wheel", "party" }, {}, 1.2)
+                ping = Stats_s.Network.ServerStatsItem["Data Ping"]:GetValue()
             end)
-        end
-        task.wait(0.12)
-    end
-end)
-
---=====================================================================
--- TASK: GUMBALL MACHINE
---=====================================================================
-task.spawn(function()
-    while running do
-        if CFG.gumball then
-            pcall(function()
-                local e = nearest({ "gumball" }, 8000)
-                if e then
-                    -- bỏ qua chest để không tranh việc với farm; chỉ quay máy
-                    local nm = lower(e.name)
-                    if string.find(nm, "gumball", 1, true) or string.find(nm, "crank", 1, true)
-                        or string.find(nm, "machine", 1, true) then
-                        useEntry(e)
-                        Stats.tokens = Stats.tokens + 1
-                    end
-                end
-                fireMatching({ "gumball", "gum" }, {}, 2)
-            end)
-        end
-        task.wait(0.5)
-    end
-end)
-
---=====================================================================
--- TASK: ANNIVERSARY GIFT
---=====================================================================
-task.spawn(function()
-    while running do
-        if CFG.anniv then
-            pcall(function()
-                local e = nearest({ "anniv" }, 9000)
-                if e then
-                    useEntry(e)
-                    Stats.actions = Stats.actions + 1
-                    task.wait(0.3)
-                end
-                fireMatching({ "anniversary", "anniv", "freegift" }, {}, 3)
-            end)
-        end
-        task.wait(1.2)
-    end
-end)
-
---=====================================================================
--- TASK: STREET PARTY / BÁN CHO COLLECTOR
---=====================================================================
-task.spawn(function()
-    while running do
-        if CFG.party then
-            pcall(function()
-                -- collector đang đứng trong shop / street
-                local e = nearest({ "store", "event" }, 9000)
-                if e then
-                    local nm = lower(e.name)
-                    if string.find(nm, "collector", 1, true) or string.find(nm, "customer", 1, true)
-                        or string.find(nm, "sell", 1, true) or string.find(nm, "serve", 1, true)
-                        or string.find(nm, "trade", 1, true) or string.find(nm, "glow", 1, true) then
-                        useEntry(e)
-                        Stats.sales = Stats.sales + 1
-                    end
-                end
-                fireMatching({ "sell", "collector", "customer", "trade", "serve", "sold" }, {}, 2)
-                fireMatching({ "sellall", "sell", "quick" }, { true }, 4)
-            end)
-        end
-        task.wait(0.8)
-    end
-end)
-
---=====================================================================
--- TASK: SQUISHY SHOP (booth / box / upgrade)
---=====================================================================
-task.spawn(function()
-    local lastUp, lastBox, lastStock = 0, 0, 0
-    while running do
-        if CFG.store then
-            pcall(function()
-                local now = os.clock()
-                -- 1) stock kệ booth
-                if now - lastStock > 3 then
-                    lastStock = now
-                    local e = nearest({ "store" }, 9000)
-                    if e then
-                        local nm = lower(e.name)
-                        if string.find(nm, "booth", 1, true) or string.find(nm, "shelf", 1, true)
-                            or string.find(nm, "stock", 1, true) or string.find(nm, "restock", 1, true) then
-                            useEntry(e)
-                        end
-                    end
-                    fireMatching({ "stock", "restock", "shelve", "boothshelf" }, {}, 3)
-                    fireMatching({ "stockall", "autostock" }, { true }, 5)
-                end
-                -- 2) gộp box lên Celestial
-                if CFG.combine and now - lastBox > 6 then
-                    lastBox = now
-                    fireMatching({ "combine", "merge", "fuse", "upgradebox" }, {}, 3)
-                    local e = nearest({ "store" }, 9000)
-                    if e and string.find(lower(e.name), "combine", 1, true) then useEntry(e) end
-                end
-                -- 3) mua upgrade / booth slot / register tier
-                if CFG.upgrade and now - lastUp > 8 then
-                    lastUp = now
-                    fireMatching({ "upgrade", "boothslot", "slot", "register", "buyupgrade", "purchase" }, {}, 4)
-                    local e = nearest({ "store" }, 9000)
-                    if e then
-                        local nm = lower(e.name)
-                        if string.find(nm, "upgrade", 1, true) or string.find(nm, "register", 1, true)
-                            or string.find(nm, "slot", 1, true) then
-                            useEntry(e)
-                        end
-                    end
-                end
-                -- 4) nhận tiền bán
-                fireMatching({ "collect", "claimcash", "cash", "takenote", "served" }, {}, 4)
-            end)
-        end
-        task.wait(0.6)
-    end
-end)
-
---=====================================================================
--- TASK: BOOST TRƯỚC PARTY (Tier III)
---=====================================================================
-task.spawn(function()
-    local lastBoost = 0
-    while running do
-        if CFG.boosts then
-            pcall(function()
-                if os.clock() - lastBoost > 45 then
-                    lastBoost = os.clock()
-                    fireMatching({ "boost", "activateboost", "useboost", "tier" }, {}, 5)
-                    local e = nearest({ "event", "store" }, 6000)
-                    if e and string.find(lower(e.name), "boost", 1, true) then useEntry(e) end
-                end
-            end)
-        end
+            Stats.ping = math.floor(ping or 0)
+            if Stats.ping >= (CFG.pingLimit or 420) then
+                pause(8, "ping " .. tostring(Stats.ping) .. "ms")
+            end
+            local hum = getHum()
+            if not hum or hum.Health <= 0 then
+                pause(4, "nhân vật chết / đang hồi sinh")
+            end
+        end)
         task.wait(2)
     end
 end)
 
 --=====================================================================
--- TASK: EGG
+-- DI CHUYỂN (mặc định đi bộ như người chơi thật)
 --=====================================================================
-task.spawn(function()
-    while running do
-        if CFG.egg and CFG.eggName ~= "" then
-            pcall(function()
-                local want = lower(CFG.eggName)
-                local origin = myPos()
-                local best, bestD = nil, 12000
-                for i = 1, #Cache.prompts do
-                    local e = Cache.prompts[i]
-                    if e.kind == "egg" and e.prompt and e.prompt.Parent then
-                        local nm = lower(e.name)
-                        if string.find(nm, want, 1, true) then
-                            local pos = promptPos(e.prompt)
-                            if pos then
-                                local d = (pos - origin).Magnitude
-                                if d < bestD then best, bestD = e, d end
-                            end
-                        end
-                    end
-                end
-                if best then
-                    useEntry(best)
-                    Stats.hatches = Stats.hatches + 1
-                else
-                    fireMatching({ "hatch", "egg" }, {}, 2)
-                    fireMatching({ "hatch", "egg" }, { want }, 3)
-                end
-            end)
-        end
+local function walkTo(pos, timeout)
+    local hum = getHum()
+    if not hum then return false end
+    local t0 = os.clock()
+    local limit = timeout or 6
+    while running and os.clock() - t0 < limit do
+        local me = myPos()
+        if (me - pos).Magnitude <= 14 then return true end
+        pcall(function()
+            hum:MoveTo(Vector3.new(pos.X, pos.Y, pos.Z))
+        end)
+        task.wait(0.18)
+        if os.clock() < Safe.pausedUntil then return false end
+        local h = getHum()
+        if not h or h.Health <= 0 then return false end
+    end
+    return false
+end
+
+local function stepTo(pos)
+    local hrp = getHRP()
+    if not hrp then return false end
+    local from = hrp.Position
+    local dist = (pos - from).Magnitude
+    if dist <= 16 then return true end
+    local now = os.clock()
+    if now - Safe.winStart > 5 then
+        Safe.winStart = now
+        Safe.tpCount = 0
+    end
+    Safe.tpCount = Safe.tpCount + 1
+    if Safe.tpCount > 6 then
+        pause(3, "dịch chuyển quá nhiều, giãn nhịp")
+        Safe.tpCount = 0
+        return false
+    end
+    local hops = 1
+    if dist > 600 then hops = 3 end
+    local cur = from
+    for i = 1, hops do
+        local target = from + (pos - from) * (i / hops)
+        pcall(function()
+            hrp.CFrame = CFrame.new(target + Vector3.new(0, 3, 0))
+            hrp.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+        end)
+        cur = target
         task.wait(0.45)
     end
-end)
-
---=====================================================================
--- TASK: CLAIM / RANK
---=====================================================================
-task.spawn(function()
-    while running do
-        if CFG.claim then
-            pcall(function()
-                local e = nearest({ "claim" }, 9000)
-                if e then useEntry(e) end
-                fireMatching({ "claim", "reward", "mail", "seasonpass", "quest", "daily", "techreward" }, {}, 3)
-                fireMatching({ "claimall", "claimallrewards" }, { true }, 6)
-            end)
-        end
-        task.wait(1.5)
-    end
-end)
-
-task.spawn(function()
-    while running do
-        if CFG.rank then
-            pcall(function()
-                local e = nearest({ "rank" }, 9000)
-                if e then useEntry(e) end
-                fireMatching({ "rebirth", "rankup", "ascend", "prestige", "evolve" }, {}, 5)
-            end)
-        end
-        task.wait(3)
-    end
-end)
-
---=====================================================================
--- LEADERBOARD TRACKER (cập nhật liên tục)
---=====================================================================
-local LB = {
-    rows    = {},
-    source  = "local",
-    last    = 0,
-    myRank  = "?",
-    myScore = 0,
-    hist    = {},
-    rate    = 0,
-}
-
-local function extractRows(tbl, depth)
-    depth = depth or 0
-    if depth > 3 or type(tbl) ~= "table" then return nil end
-    local rows = {}
-    for _, v in pairs(tbl) do
-        if type(v) == "table" then
-            local nm, sc
-            for k, vv in pairs(v) do
-                local lk = lower(k)
-                if type(vv) == "string" and #vv > 0 and #vv <= 40 and not nm then
-                    if string.find(lk, "name", 1, true) or string.find(lk, "user", 1, true)
-                        or string.find(lk, "player", 1, true) then
-                        nm = vv
-                    end
-                elseif type(vv) == "number" and not sc then
-                    if string.find(lk, "score", 1, true) or string.find(lk, "value", 1, true)
-                        or string.find(lk, "point", 1, true) or string.find(lk, "amount", 1, true) then
-                        sc = vv
-                    end
-                end
-            end
-            if nm and sc then rows[#rows + 1] = { name = nm, score = sc } end
-        end
-    end
-    if #rows >= 3 then
-        table.sort(rows, function(a, b) return a.score > b.score end)
-        return rows
-    end
-    for _, v in pairs(tbl) do
-        if type(v) == "table" then
-            local r = extractRows(v, depth + 1)
-            if r then return r end
-        end
-    end
-    return nil
+    return (pos - myPos()).Magnitude <= 40
 end
 
-local function pollLB()
-    local found = nil
-    for i = 1, #Remotes do
-        local r = Remotes[i]
-        if r and r.Parent and r:IsA("RemoteFunction") then
-            local nm = lower(r.Name)
-            if string.find(nm, "leaderboard", 1, true) or string.find(nm, "ranking", 1, true)
-                or string.find(nm, "leader", 1, true) or string.find(nm, "standing", 1, true)
-                or string.find(nm, "top", 1, true) then
-                local ok, res = pcall(function() return r:InvokeServer() end)
-                if ok and type(res) == "table" then
-                    local rows = extractRows(res)
-                    if rows then found = rows break end
-                end
-                local ok2, res2 = pcall(function() return r:InvokeServer(LP) end)
-                if not found and ok2 and type(res2) == "table" then
-                    local rows2 = extractRows(res2)
-                    if rows2 then found = rows2 break end
-                end
-            end
-        end
+local function goTo(pos, timeout)
+    if CFG.useTP then
+        return stepTo(pos)
     end
-    if found then
-        LB.rows = found
-        LB.source = "game"
-    else
-        LB.source = "local"
-    end
-    -- xếp hạng của mình nếu có trong bảng
-    LB.myRank = "?"
-    for i = 1, #LB.rows do
-        if LP and lower(LB.rows[i].name) == lower(LP.Name) then
-            LB.myRank = tostring(i)
-            break
-        end
-    end
+    return walkTo(pos, timeout)
 end
 
-task.spawn(function()
-    pollLB()
-    while running do
-        if CFG.lbTrack then
-            pcall(pollLB)
-            LB.last = os.clock()
-            -- điểm nội bộ: 1 sale = 1, 1 chest = 1 (proxy để biết mình đang tiến hay đứng)
-            LB.myScore = Stats.sales + Stats.breaks + Stats.hatches
-            table.insert(LB.hist, { t = os.clock(), v = LB.myScore })
-            while #LB.hist > 90 do table.remove(LB.hist, 1) end
-            if #LB.hist >= 2 then
-                local first, last = LB.hist[1], LB.hist[#LB.hist]
-                local dt = (last.t - first.t) / 60
-                if dt > 0.05 then LB.rate = (last.v - first.v) / dt end
-            end
-        end
-        task.wait(CFG.lbRate)
+--=====================================================================
+-- TƯƠNG TÁC
+--=====================================================================
+local function firePrompt(prompt)
+    if not prompt or not prompt.Parent then return false end
+    local genv = (type(getgenv) == "function") and getgenv() or {}
+    local fpp = genv.fireproximityprompt
+    if type(fpp) == "function" then
+        local ok = pcall(fpp, prompt)
+        if ok then return true end
     end
-end)
-
---=====================================================================
--- CHARACTER
---=====================================================================
-local flyConn, flyBV, flyBG
-local function stopFly()
-    if flyConn then flyConn:Disconnect() flyConn = nil end
-    if flyBV then flyBV:Destroy() flyBV = nil end
-    if flyBG then flyBG:Destroy() flyBG = nil end
-end
-
-local function startFly()
-    stopFly()
-    local hrp = getHRP()
-    if not hrp then return end
-    flyBV = Instance.new("BodyVelocity")
-    flyBV.Name = "HN_Fly"
-    flyBV.MaxForce = Vector3.new(1e5, 1e5, 1e5)
-    flyBV.Velocity = Vector3.zero
-    flyBV.Parent = hrp
-    flyBG = Instance.new("BodyGyro")
-    flyBG.Name = "HN_FlyGyro"
-    flyBG.MaxTorque = Vector3.new(1e5, 1e5, 1e5)
-    flyBG.P = 9000
-    flyBG.D = 500
-    flyBG.CFrame = hrp.CFrame
-    flyBG.Parent = hrp
-    local speed = 90
-    flyConn = RUN.RenderStepped:Connect(function()
-        local h = getHRP()
-        if not h or not CFG.fly then return end
-        local cam = WS.CurrentCamera
-        local dir = Vector3.zero
-        if cam then
-            local cf = cam.CFrame
-            local f = Vector3.new(cf.LookVector.X, 0, cf.LookVector.Z).Unit
-            if UIS:IsKeyDown(Enum.KeyCode.W) then dir = dir + f end
-            if UIS:IsKeyDown(Enum.KeyCode.S) then dir = dir - f end
-            if UIS:IsKeyDown(Enum.KeyCode.A) then dir = dir - cf.RightVector end
-            if UIS:IsKeyDown(Enum.KeyCode.D) then dir = dir + cf.RightVector end
-        end
-        if UIS:IsKeyDown(Enum.KeyCode.Space) then dir = dir + Vector3.new(0, 1, 0) end
-        if UIS:IsKeyDown(Enum.KeyCode.LeftControl) then dir = dir - Vector3.new(0, 1, 0) end
-        if flyBV then flyBV.Velocity = dir * speed end
-        if flyBG then flyBG.CFrame = CFrame.new(h.Position) end
-        local hum = getHum()
-        if hum then hum.PlatformStand = true end
+    local ok2 = pcall(function()
+        local hold = tonumber(prompt.HoldDuration) or 0
+        local waitTime = clamp(hold, 0, 1.2)
+        prompt:InputHoldBegin()
+        if waitTime > 0 then task.wait(waitTime) end
+        prompt:InputHoldEnd()
     end)
+    return ok2
 end
 
+local function clickAt(worldPos)
+    local cam = WS.CurrentCamera
+    if not cam or not worldPos then return false end
+    local sp, onScreen = cam:WorldToViewportPoint(worldPos)
+    if not onScreen then return false end
+    pcall(function()
+        if type(mouseclick) == "function" then
+            mouseclick(sp.X, sp.Y)
+            return
+        end
+        VIM:SendMouseButtonEvent(sp.X, sp.Y, 0, true, game, 0)
+        task.wait(0.03)
+        VIM:SendMouseButtonEvent(sp.X, sp.Y, 0, false, game, 0)
+    end)
+    return true
+end
+
+local function useEntry(e)
+    local ref = e.ref
+    if not ref or not ref.Parent then return false end
+    local pos = e.pos or posOf(ref)
+    e.pos = pos
+    if not pos then return false end
+
+    if (pos - myPos()).Magnitude > 16 then
+        local ok = goTo(pos, CFG.useTP and nil or 6)
+        if not ok then
+            e.failCount = (e.failCount or 0) + 1
+            e.blockUntil = os.clock() + (e.failCount > 2 and 15 or 4)
+            Stats.last = "không tới được: " .. tostring(e.name)
+            log("bỏ qua tạm: " .. tostring(e.name) .. " (không tới được)")
+            return false
+        end
+    end
+
+    local ok = false
+    if ref:IsA("ProximityPrompt") then
+        ok = firePrompt(ref)
+        if not ok then ok = clickAt(pos) end
+    else
+        ok = clickAt(pos)
+    end
+
+    e.lastUse = os.clock()
+    Stats.actions = Stats.actions + 1
+    Stats.target = tostring(e.name)
+    if e.kind == "farm" then Stats.breaks = Stats.breaks + 1 end
+    return ok
+end
+
+--=====================================================================
+-- VÒNG LẶP CHÍNH (DUY NHẤT - mọi chức năng đi qua đây)
+--=====================================================================
 task.spawn(function()
+    local lastSec, lastCount = os.clock(), 0
     while running do
-        pcall(function()
+        local ok = pcall(function()
+            local now = os.clock()
+            if now - lastSec >= 1 then
+                Stats.aps = Stats.actions - lastCount
+                lastCount = Stats.actions
+                lastSec = now
+            end
+
+            if not CFG.kaitun then
+                Stats.paused = false
+                task.wait(0.25)
+                return
+            end
+
+            if now < Safe.bootUntil then
+                Stats.last = "chờ map ổn định"
+                task.wait(0.3)
+                return
+            end
+            if now < Safe.pausedUntil then
+                Stats.paused = true
+                task.wait(0.3)
+                return
+            end
+            Stats.paused = false
+
             local hum = getHum()
-            if hum then
-                local spd = CFG.speedValue or 50
-                if CFG.safeMode and spd > 60 then spd = 60 end
-                hum.WalkSpeed = CFG.speedOn and spd or 16
-                hum.JumpPower = CFG.speedOn and 60 or 50
-                if CFG.noclip and not CFG.safeMode then
-                    local c = LP.Character
-                    if c then
-                        for _, p in pairs(c:GetDescendants()) do
-                            if p:IsA("BasePart") then p.CanCollide = false end
-                        end
-                    end
+            if not hum or hum.Health <= 0 then
+                task.wait(0.5)
+                return
+            end
+
+            if #Cache.prompts == 0 then
+                Stats.target = "chưa thấy object, đang quét lại"
+                if (not Cache.lastEmpty) or (os.clock() - Cache.lastEmpty > 10) then
+                    Cache.lastEmpty = os.clock()
+                    pcall(rebuildCache)
                 end
+                task.wait(0.5)
+                return
+            end
+
+            local e, dist, kind = pickTarget()
+            if not e then
+                Stats.target = "không có gì trong " .. tostring(CFG.range) .. " stud"
+                -- không thấy gì gần: đứng yên chờ, KHÔNG tự chạy lung tung
+                task.wait(0.8)
+                return
+            end
+
+            if actionGate() then
+                useEntry(e)
             end
         end)
-        task.wait(0.4)
-    end
-end)
-
-task.spawn(function()
-    while running do
-        if CFG.fly then
-            if not flyConn then pcall(startFly) end
-        else
-            if flyConn then pcall(stopFly) end
-            local hum = getHum()
-            if hum and hum.PlatformStand then hum.PlatformStand = false end
+        if not ok then
+            Stats.last = "lỗi nhẹ, chạy tiếp"
         end
-        task.wait(0.5)
+        task.wait(0.05)
     end
 end)
 
+--=====================================================================
+-- ANTI-AFK (nhẹ)
+--=====================================================================
 task.spawn(function()
     while running do
         if CFG.antiafk then
             pcall(function() VU:CaptureController() end)
-            pcall(function() VU:ClickButton1(Vector2.new(0, 0)) end)
         end
-        task.wait(55)
+        task.wait(60)
     end
 end)
 
+--=====================================================================
+-- TỐC ĐỘ CHẠY / ẨN NGƯỜI CHƠI
+--=====================================================================
+local function setSpeed(on, value)
+    local hum = getHum()
+    if not hum then return end
+    pcall(function()
+        hum.WalkSpeed = on and (tonumber(value) or 24) or 16
+        hum.JumpPower = 50
+    end)
+end
+
 task.spawn(function()
-    local idle = os.clock()
-    local lastPlace = Stats.actions
     while running do
-        if CFG.autoRejoin and not CFG.safeMode then
-            if Stats.actions ~= lastPlace then
-                lastPlace = Stats.actions
-                idle = os.clock()
-            end
-            if os.clock() - idle > 90 then
-                idle = os.clock()
-                pcall(function() TPS:Teleport(game.PlaceId, LP) end)
-            end
-        end
-        task.wait(5)
+        pcall(function() setSpeed(CFG.speedOn, CFG.speedValue) end)
+        task.wait(1)
     end
 end)
+
+local function hideOthers(on)
+    pcall(function()
+        for _, p in ipairs(Players:GetPlayers()) do
+            if p ~= LP then
+                local c = p.Character
+                if c then
+                    for _, part in ipairs(c:GetDescendants()) do
+                        if part:IsA("BasePart") then
+                            part.LocalTransparencyModifier = on and 1 or 0
+                        end
+                    end
+                end
+            end
+        end
+    end)
+end
 
 --=====================================================================
 -- TỐI ƯU FPS
 --=====================================================================
-local Opt = { stored = {}, applied = {} }
+local FxStore = {}
 
 local function stripFx(on)
     pcall(function()
         if on then
-            for _, d in ipairs(WS:GetDescendants()) do
+            local desc = WS:GetDescendants()
+            for i = 1, #desc do
+                local d = desc[i]
                 if d:IsA("ParticleEmitter") or d:IsA("Trail") or d:IsA("Beam")
                     or d:IsA("Smoke") or d:IsA("Fire") or d:IsA("Sparkles") then
                     if d.Enabled then
-                        Opt.stored[d] = true
+                        FxStore[d] = true
                         d.Enabled = false
                     end
-                elseif d:IsA("Texture") or d:IsA("Decal") then
-                    if d.Transparency < 1 then
-                        Opt.stored[d] = d.Transparency
-                        d.Transparency = 1
-                    end
                 end
             end
         else
-            for obj, val in pairs(Opt.stored) do
-                pcall(function()
-                    if obj:IsA("Texture") or obj:IsA("Decal") then
-                        obj.Transparency = val
-                    else
-                        obj.Enabled = val
-                    end
-                end)
+            for obj, val in pairs(FxStore) do
+                pcall(function() obj.Enabled = val end)
             end
-            Opt.stored = {}
+            FxStore = {}
         end
     end)
 end
 
-local function setLight(on)
+local function lowLight(on)
     pcall(function()
-        local L = game:GetService("Lighting")
+        local lt = game:GetService("Lighting")
         if on then
-            L.GlobalShadows = false
-            L.Brightness = 1
-            L.EnvironmentDiffuseScale = 0
-            L.EnvironmentSpecularScale = 0
-            L.FogEnd = 100000
-            L.ClockTime = 14
-            pcall(function() L.ShadowSoftness = 0 end)
+            lt.GlobalShadows = false
+            lt.FogEnd = 400
         else
-            L.GlobalShadows = true
-            L.Brightness = 2
+            lt.GlobalShadows = true
+            lt.FogEnd = 100000
         end
     end)
 end
 
-local function setOthers(on)
-    pcall(function()
-        for _, p in ipairs(Players:GetPlayers()) do
-            if p ~= LP and p.Character then
-                for _, d in ipairs(p.Character:GetDescendants()) do
-                    if d:IsA("BasePart") then
-                        d.LocalTransparencyModifier = on and 1 or 0
-                    end
-                end
-            end
-        end
-    end)
-end
-
-local function setRender(on)
-    pcall(function()
-        if on then
-            RUN:Set3dRenderingEnabled(false)
-        else
-            RUN:Set3dRenderingEnabled(true)
-        end
-    end)
-    if not on then
-        pcall(function()
-            settings().Rendering.QualityLevel = Enum.QualityLevel.Level10
-        end)
-    end
-end
-
-local function applyOptimize()
-    if CFG.noFx then stripFx(true) elseif Opt.stored then stripFx(false) end
-    setLight(CFG.lowLight)
-    setOthers(CFG.hideOthers)
-end
-
-task.spawn(function()
-    while running do
-        if CFG.hideOthers then pcall(function() setOthers(true) end) end
-        task.wait(5)
+--=====================================================================
+-- HOOK KICK -> hiện lý do (để biết có phải anti-cheat không)
+--=====================================================================
+pcall(function()
+    local oldKick = LP.Kick
+    LP.Kick = function(self, msg)
+        log("BỊ KICK: " .. tostring(msg or "?"))
+        notify("BỊ KICK: " .. tostring(msg or "?"), 10)
+        return oldKick(self, msg)
     end
 end)
 
---=====================================================================
--- ESP
---=====================================================================
-local espFolder
-local function clearEsp()
-    if espFolder then pcall(function() espFolder:Destroy() end) end
-    espFolder = nil
-end
-
-local function drawEsp()
-    clearEsp()
-    if not CFG.esp then return end
-    pcall(function()
-        espFolder = Instance.new("Folder")
-        espFolder.Name = "HN_ESP"
-        espFolder.Parent = game:GetService("CoreGui")
+pcall(function()
+    LP.CharacterAdded:Connect(function()
+        Safe.bootUntil = os.clock() + 4
+        pause(4, "nhân vật mới, chờ 4s")
     end)
-    if not espFolder then return end
-    local colors = {
-        anniv = Color3.fromRGB(255, 220, 90),
-        gumball = Color3.fromRGB(255, 120, 200),
-        egg = Color3.fromRGB(120, 220, 255),
-        claim = Color3.fromRGB(120, 255, 160),
-        rank = Color3.fromRGB(255, 180, 120),
-        store = Color3.fromRGB(180, 160, 255),
-        event = Color3.fromRGB(255, 140, 120),
-        farm = Color3.fromRGB(150, 255, 150),
-    }
-    local n = 0
-    for i = 1, #Cache.prompts do
-        local e = Cache.prompts[i]
-        local p = e.prompt and e.prompt.Parent
-        if p then
-            local target = p
-            if p:IsA("Attachment") then target = p.Parent end
-            if target and target:IsA("BasePart") then
-                local h = Instance.new("Highlight")
-                h.Adornee = target
-                h.FillColor = colors[e.kind] or Color3.new(1, 1, 1)
-                h.OutlineColor = colors[e.kind] or Color3.new(1, 1, 1)
-                h.FillTransparency = 0.55
-                h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-                h.Parent = espFolder
-                n = n + 1
-                if n >= 180 then break end
-            end
-        end
-    end
-end
+end)
 
 --=====================================================================
--- GUI
+-- GIAO DIỆN (làm lại cho điện thoại: cuộn được, không đè chữ)
 --=====================================================================
 local function mk(class, props, parent)
     local o = Instance.new(class)
     for k, v in pairs(props or {}) do
-        o[k] = v
+        pcall(function() o[k] = v end)
     end
     if parent then o.Parent = parent end
     return o
@@ -1188,89 +687,124 @@ pcall(function()
     if old then old:Destroy() end
 end)
 
+local screen = WS.CurrentCamera and WS.CurrentCamera.ViewportSize or Vector2.new(800, 600)
+
 local gui = mk("ScreenGui", {
     Name = "HN_Hub_GUI",
     ResetOnSpawn = false,
     ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
-    IgnoreGuiInset = true,
+    IgnoreGuiInset = false,
 })
 
-local parentOk = pcall(function() gui.Parent = game:GetService("CoreGui") end)
-if not parentOk then gui.Parent = LP:WaitForChild("PlayerGui") end
+local okParent = pcall(function() gui.Parent = game:GetService("CoreGui") end)
+if not okParent then gui.Parent = LP:WaitForChild("PlayerGui") end
+
+local W = math.floor(clamp(screen.X * 0.92, 280, 380))
+local H = math.floor(clamp(screen.Y * 0.62, 300, 440))
 
 local main = mk("Frame", {
-    Size = UDim2.new(0, 420, 0, 500),
-    Position = UDim2.new(0, 40, 0, 60),
-    BackgroundColor3 = Color3.fromRGB(16, 16, 22),
+    Size = UDim2.new(0, W, 0, H),
+    Position = UDim2.new(0.5, -math.floor(W / 2), 0, 30),
+    BackgroundColor3 = Color3.fromRGB(17, 17, 23),
     BorderSizePixel = 0,
     Active = true,
-    Draggable = true,
 }, gui)
-mk("UICorner", { CornerRadius = UDim.new(0, 12) }, main)
-mk("UIStroke", { Color = Color3.fromRGB(255, 90, 140), Thickness = 1.6 }, main)
+mk("UICorner", { CornerRadius = UDim.new(0, 10) }, main)
+mk("UIStroke", { Color = Color3.fromRGB(255, 92, 140), Thickness = 1.4 }, main)
 
--- header
+-- thanh tiêu đề
 local head = mk("Frame", {
-    Size = UDim2.new(1, 0, 0, 40),
-    BackgroundColor3 = Color3.fromRGB(26, 18, 26),
+    Size = UDim2.new(1, 0, 0, 34),
+    BackgroundColor3 = Color3.fromRGB(30, 18, 28),
     BorderSizePixel = 0,
 }, main)
-mk("UICorner", { CornerRadius = UDim.new(0, 12) }, head)
+mk("UICorner", { CornerRadius = UDim.new(0, 10) }, head)
 mk("TextLabel", {
-    Size = UDim2.new(1, -110, 1, 0),
-    Position = UDim2.new(0, 12, 0, 0),
+    Size = UDim2.new(1, -70, 1, 0),
+    Position = UDim2.new(0, 10, 0, 0),
     BackgroundTransparency = 1,
-    Text = "HN HUB · KAITUN v3",
-    TextColor3 = Color3.fromRGB(255, 110, 170),
-    Font = Enum.Font.GothamBlack,
-    TextSize = 15,
-    TextXAlignment = Enum.TextXAlignment.Left,
-}, head)
-local dot = mk("TextLabel", {
-    Size = UDim2.new(0, 8, 0, 8),
-    Position = UDim2.new(1, -96, 0, 16),
-    BackgroundColor3 = Color3.fromRGB(80, 240, 140),
-    BorderSizePixel = 0,
-    Text = "",
-}, head)
-mk("UICorner", { CornerRadius = UDim.new(1, 0) }, dot)
-mk("TextLabel", {
-    Size = UDim2.new(0, 60, 0, 20),
-    Position = UDim2.new(1, -84, 0, 10),
-    BackgroundTransparency = 1,
-    Text = "UPD 105",
-    TextColor3 = Color3.fromRGB(160, 160, 180),
-    Font = Enum.Font.Code,
-    TextSize = 11,
-}, head)
-local closeBtn = mk("TextButton", {
-    Size = UDim2.new(0, 28, 0, 26),
-    Position = UDim2.new(1, -36, 0, 7),
-    BackgroundColor3 = Color3.fromRGB(60, 26, 36),
-    Text = "X",
-    TextColor3 = Color3.fromRGB(255, 120, 150),
+    Text = "HN HUB · KAITUN v4",
+    TextColor3 = Color3.fromRGB(255, 116, 172),
     Font = Enum.Font.GothamBold,
     TextSize = 14,
+    TextXAlignment = Enum.TextXAlignment.Left,
+}, head)
+
+do
+    local dragging, dragStart, startPos = false, nil, nil
+    head.InputBegan:Connect(function(input)
+        local t = input.UserInputType
+        if t == Enum.UserInputType.MouseButton1 or t == Enum.UserInputType.Touch then
+            dragging = true
+            dragStart = input.Position
+            startPos = main.Position
+        end
+    end)
+    UIS.InputChanged:Connect(function(input)
+        local t = input.UserInputType
+        if dragging and (t == Enum.UserInputType.MouseMovement or t == Enum.UserInputType.Touch) then
+            local d = input.Position - dragStart
+            main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+        end
+    end)
+    UIS.InputEnded:Connect(function(input)
+        local t = input.UserInputType
+        if t == Enum.UserInputType.MouseButton1 or t == Enum.UserInputType.Touch then
+            dragging = false
+        end
+    end)
+end
+
+local closeBtn = mk("TextButton", {
+    Size = UDim2.new(0, 30, 0, 24),
+    Position = UDim2.new(1, -36, 0, 5),
+    BackgroundColor3 = Color3.fromRGB(58, 26, 38),
+    Text = "X",
+    TextColor3 = Color3.fromRGB(255, 130, 160),
+    Font = Enum.Font.GothamBold,
+    TextSize = 13,
     BorderSizePixel = 0,
 }, head)
 mk("UICorner", { CornerRadius = UDim.new(0, 6) }, closeBtn)
 
--- hud line
+-- nút mở lại (điện thoại không có RightShift)
+local reopen = mk("TextButton", {
+    Size = UDim2.new(0, 44, 0, 44),
+    Position = UDim2.new(0, 10, 0, 120),
+    BackgroundColor3 = Color3.fromRGB(38, 22, 34),
+    Text = "🤖",
+    TextSize = 20,
+    Visible = false,
+    BorderSizePixel = 0,
+}, gui)
+mk("UICorner", { CornerRadius = UDim.new(1, 0) }, reopen)
+mk("UIStroke", { Color = Color3.fromRGB(255, 92, 140), Thickness = 1.2 }, reopen)
+
+closeBtn.MouseButton1Click:Connect(function()
+    main.Visible = false
+    reopen.Visible = true
+end)
+reopen.MouseButton1Click:Connect(function()
+    main.Visible = true
+    reopen.Visible = false
+end)
+
+-- dòng HUD
 local hud = mk("TextLabel", {
-    Size = UDim2.new(1, -20, 0, 20),
-    Position = UDim2.new(0, 10, 0, 44),
+    Size = UDim2.new(1, -16, 0, 18),
+    Position = UDim2.new(0, 8, 0, 38),
     BackgroundTransparency = 1,
     Text = "...",
-    TextColor3 = Color3.fromRGB(150, 150, 170),
+    TextColor3 = Color3.fromRGB(150, 150, 172),
     Font = Enum.Font.Code,
-    TextSize = 11,
+    TextSize = 10,
     TextXAlignment = Enum.TextXAlignment.Left,
 }, main)
 
--- tab bar
+-- tab
 local tabBar = mk("Frame", {
-    Size = UDim2.new(1, -16, 0, 28),
-    Position = UDim2.new(0, 8, 0, 68),
+    Size = UDim2.new(1, -12, 0, 26),
+    Position = UDim2.new(0, 6, 0, 60),
     BackgroundTransparency = 1,
 }, main)
 mk("UIListLayout", {
@@ -1279,510 +813,366 @@ mk("UIListLayout", {
     SortOrder = Enum.SortOrder.LayoutOrder,
 }, tabBar)
 
-local pages = {}
-local tabBtns = {}
+local pages, tabBtns = {}, {}
+
 local function showTab(name)
     for k, p in pairs(pages) do p.Visible = (k == name) end
     for k, b in pairs(tabBtns) do
-        b.BackgroundColor3 = (k == name) and Color3.fromRGB(70, 26, 46) or Color3.fromRGB(30, 30, 40)
-        b.TextColor3 = (k == name) and Color3.fromRGB(255, 140, 180) or Color3.fromRGB(170, 170, 190)
+        if k == name then
+            b.BackgroundColor3 = Color3.fromRGB(72, 26, 48)
+            b.TextColor3 = Color3.fromRGB(255, 150, 190)
+        else
+            b.BackgroundColor3 = Color3.fromRGB(28, 28, 38)
+            b.TextColor3 = Color3.fromRGB(165, 165, 185)
+        end
     end
 end
 
 local function makeTab(name, label)
     local b = mk("TextButton", {
-        Size = UDim2.new(0, 64, 1, 0),
-        BackgroundColor3 = Color3.fromRGB(30, 30, 40),
+        Size = UDim2.new(0, 0, 1, 0),
+        AutomaticSize = Enum.AutomaticSize.X,
+        BackgroundColor3 = Color3.fromRGB(28, 28, 38),
         Text = label,
-        TextColor3 = Color3.fromRGB(170, 170, 190),
+        TextColor3 = Color3.fromRGB(165, 165, 185),
         Font = Enum.Font.GothamBold,
-        TextSize = 11,
+        TextSize = 10,
         BorderSizePixel = 0,
         AutoButtonColor = true,
     }, tabBar)
-    mk("UICorner", { CornerRadius = UDim.new(0, 6) }, b)
+    mk("UICorner", { CornerRadius = UDim.new(0, 5) }, b)
+    local pad = mk("UIPadding", {}, b)
+    pad.PaddingLeft = UDim.new(0, 8)
+    pad.PaddingRight = UDim.new(0, 8)
+
     local page = mk("ScrollingFrame", {
-        Size = UDim2.new(1, -16, 1, -108),
-        Position = UDim2.new(0, 8, 0, 100),
+        Size = UDim2.new(1, -12, 1, -96),
+        Position = UDim2.new(0, 6, 0, 90),
         BackgroundTransparency = 1,
         BorderSizePixel = 0,
         ScrollBarThickness = 4,
-        CanvasSize = UDim2.new(0, 0, 0, 1200),
+        ScrollBarImageColor3 = Color3.fromRGB(255, 92, 140),
+        CanvasSize = UDim2.new(0, 0, 0, 0),
+        AutomaticCanvasSize = Enum.AutomaticSize.Y,
         Visible = false,
     }, main)
-    mk("UIListLayout", { Padding = UDim.new(0, 5), SortOrder = Enum.SortOrder.LayoutOrder }, page)
-    mk("UIPadding", { PaddingTop = UDim.new(0, 2), PaddingBottom = UDim.new(0, 8) }, page)
+    mk("UIListLayout", {
+        Padding = UDim.new(0, 5),
+        SortOrder = Enum.SortOrder.LayoutOrder,
+    }, page)
+
     pages[name] = page
     tabBtns[name] = b
     b.MouseButton1Click:Connect(function() showTab(name) end)
     return page
 end
 
-local function section(page, text)
-    mk("TextLabel", {
-        Size = UDim2.new(1, 0, 0, 22),
-        BackgroundTransparency = 1,
-        Text = "— " .. text .. " —",
-        TextColor3 = Color3.fromRGB(255, 120, 170),
-        Font = Enum.Font.GothamBold,
-        TextSize = 11,
-        TextXAlignment = Enum.TextXAlignment.Left,
-    }, page)
+local order = 0
+local function nextOrder()
+    order = order + 1
+    return order
 end
 
-local function toggle(page, text, default, cb)
-    local btn = mk("TextButton", {
-        Size = UDim2.new(1, 0, 0, 28),
-        BackgroundColor3 = default and Color3.fromRGB(52, 22, 38) or Color3.fromRGB(30, 30, 40),
-        Text = "",
+local function rowCard(page, h)
+    local f = mk("Frame", {
+        Size = UDim2.new(1, -6, 0, h or 32),
+        BackgroundColor3 = Color3.fromRGB(26, 26, 34),
         BorderSizePixel = 0,
-        AutoButtonColor = true,
+        LayoutOrder = nextOrder(),
     }, page)
-    mk("UICorner", { CornerRadius = UDim.new(0, 6) }, btn)
+    mk("UICorner", { CornerRadius = UDim.new(0, 6) }, f)
+    return f
+end
+
+local function addToggle(page, label, key, onChange)
+    local f = rowCard(page, 32)
     mk("TextLabel", {
-        Size = UDim2.new(1, -70, 1, 0),
-        Position = UDim2.new(0, 10, 0, 0),
+        Size = UDim2.new(1, -86, 1, 0),
+        Position = UDim2.new(0, 8, 0, 0),
         BackgroundTransparency = 1,
-        Text = text,
-        TextColor3 = Color3.fromRGB(225, 225, 235),
+        Text = label,
+        TextColor3 = Color3.fromRGB(210, 210, 225),
         Font = Enum.Font.Gotham,
-        TextSize = 12,
+        TextSize = 11,
         TextXAlignment = Enum.TextXAlignment.Left,
-    }, btn)
-    local state = default
-    local pill = mk("TextLabel", {
-        Size = UDim2.new(0, 48, 0, 19),
-        Position = UDim2.new(1, -54, 0, 4),
-        BackgroundColor3 = default and Color3.fromRGB(255, 90, 150) or Color3.fromRGB(55, 55, 68),
-        Text = default and "ON" or "OFF",
-        TextColor3 = default and Color3.fromRGB(20, 12, 18) or Color3.fromRGB(160, 160, 175),
+        TextTruncate = Enum.TextTruncate.AtEnd,
+    }, f)
+
+    local btn = mk("TextButton", {
+        Size = UDim2.new(0, 68, 0, 22),
+        Position = UDim2.new(1, -74, 0.5, -11),
+        BackgroundColor3 = Color3.fromRGB(40, 40, 52),
+        Text = "TẮT",
+        TextColor3 = Color3.fromRGB(200, 200, 215),
         Font = Enum.Font.GothamBold,
         TextSize = 10,
         BorderSizePixel = 0,
-    }, btn)
-    mk("UICorner", { CornerRadius = UDim.new(0, 4) }, pill)
+    }, f)
+    mk("UICorner", { CornerRadius = UDim.new(0, 5) }, btn)
+
+    local function refresh()
+        if CFG[key] then
+            btn.BackgroundColor3 = Color3.fromRGB(30, 130, 80)
+            btn.Text = "BẬT"
+            btn.TextColor3 = Color3.fromRGB(225, 255, 235)
+        else
+            btn.BackgroundColor3 = Color3.fromRGB(46, 46, 58)
+            btn.Text = "TẮT"
+            btn.TextColor3 = Color3.fromRGB(185, 185, 200)
+        end
+    end
+    refresh()
+
     btn.MouseButton1Click:Connect(function()
-        state = not state
-        pill.Text = state and "ON" or "OFF"
-        pill.BackgroundColor3 = state and Color3.fromRGB(255, 90, 150) or Color3.fromRGB(55, 55, 68)
-        pill.TextColor3 = state and Color3.fromRGB(20, 12, 18) or Color3.fromRGB(160, 160, 175)
-        btn.BackgroundColor3 = state and Color3.fromRGB(52, 22, 38) or Color3.fromRGB(30, 30, 40)
-        if cb then pcall(cb, state) end
-        pcall(saveCfg)
+        CFG[key] = not CFG[key]
+        refresh()
+        if onChange then onChange(CFG[key]) end
     end)
     return btn
 end
 
-local function button(page, text, cb, color)
-    local btn = mk("TextButton", {
-        Size = UDim2.new(1, 0, 0, 30),
-        BackgroundColor3 = color or Color3.fromRGB(38, 38, 50),
-        Text = text,
-        TextColor3 = Color3.fromRGB(225, 225, 240),
+local function addButton(page, label, color, cb, h)
+    local b = mk("TextButton", {
+        Size = UDim2.new(1, -6, 0, h or 34),
+        BackgroundColor3 = color or Color3.fromRGB(48, 32, 52),
+        Text = label,
+        TextColor3 = Color3.fromRGB(255, 226, 236),
         Font = Enum.Font.GothamBold,
-        TextSize = 12,
+        TextSize = 11,
         BorderSizePixel = 0,
+        LayoutOrder = nextOrder(),
         AutoButtonColor = true,
     }, page)
-    mk("UICorner", { CornerRadius = UDim.new(0, 6) }, btn)
-    btn.MouseButton1Click:Connect(function() pcall(cb) end)
-    return btn
+    mk("UICorner", { CornerRadius = UDim.new(0, 6) }, b)
+    b.MouseButton1Click:Connect(function()
+        local ok, err = pcall(cb)
+        if not ok then log("lỗi nút: " .. tostring(err)) end
+    end)
+    return b
 end
 
-local function box(page, placeholder, default, cb)
-    local t = mk("TextBox", {
-        Size = UDim2.new(1, 0, 0, 28),
-        BackgroundColor3 = Color3.fromRGB(26, 26, 34),
-        Text = default or "",
-        PlaceholderText = placeholder,
-        TextColor3 = Color3.fromRGB(230, 230, 240),
-        PlaceholderColor3 = Color3.fromRGB(120, 120, 138),
+local function addNote(page, text)
+    local l = mk("TextLabel", {
+        Size = UDim2.new(1, -6, 0, 0),
+        AutomaticSize = Enum.AutomaticSize.Y,
+        BackgroundTransparency = 1,
+        Text = text,
+        TextWrapped = true,
+        TextColor3 = Color3.fromRGB(135, 135, 155),
         Font = Enum.Font.Gotham,
-        TextSize = 12,
+        TextSize = 10,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        LayoutOrder = nextOrder(),
+    }, page)
+    return l
+end
+
+local function addInput(page, label, key)
+    local f = rowCard(page, 46)
+    mk("TextLabel", {
+        Size = UDim2.new(1, -12, 0, 16),
+        Position = UDim2.new(0, 8, 0, 4),
+        BackgroundTransparency = 1,
+        Text = label,
+        TextColor3 = Color3.fromRGB(185, 185, 205),
+        Font = Enum.Font.Gotham,
+        TextSize = 10,
+        TextXAlignment = Enum.TextXAlignment.Left,
+    }, f)
+    local box = mk("TextBox", {
+        Size = UDim2.new(1, -16, 0, 20),
+        Position = UDim2.new(0, 8, 0, 21),
+        BackgroundColor3 = Color3.fromRGB(16, 16, 22),
+        Text = tostring(CFG[key] or ""),
+        PlaceholderText = "gõ tên egg (vd: Rainbow Egg)",
+        PlaceholderColor3 = Color3.fromRGB(110, 110, 130),
+        TextColor3 = Color3.fromRGB(230, 230, 240),
+        Font = Enum.Font.Code,
+        TextSize = 10,
+        TextXAlignment = Enum.TextXAlignment.Left,
         ClearTextOnFocus = false,
         BorderSizePixel = 0,
-    }, page)
-    mk("UICorner", { CornerRadius = UDim.new(0, 6) }, t)
-    mk("UIPadding", { PaddingLeft = UDim.new(0, 8) }, t)
-    t.FocusLost:Connect(function()
-        if cb then pcall(cb, t.Text) end
-        pcall(saveCfg)
+    }, f)
+    box.FocusLost:Connect(function()
+        CFG[key] = tostring(box.Text or "")
+        log(key .. " = " .. tostring(CFG[key]))
     end)
-    return t
+    return box
 end
 
 --=====================================================================
--- TAB: KAITUN
+-- PAGE: KAITUN
 --=====================================================================
-local pK = makeTab("kaitun", "KAITUN")
-section(pK, "TỔNG")
-button(pK, "🔥  BẬT KAITUN FULL (làm hết)", function()
-    CFG.farm = true
-    CFG.rainbow = true
-    CFG.gumball = true
-    CFG.anniv = true
-    CFG.party = true
-    CFG.boosts = true
-    CFG.store = true
-    CFG.combine = true
-    CFG.upgrade = true
-    CFG.claim = true
-    CFG.rank = true
-    CFG.lbTrack = true
-    CFG.climb = true
-    CFG.noFx = true
-    CFG.lowLight = true
-    CFG.antiafk = true
-    CFG.safeMode = true
-    CFG.autoRejoin = false
+local pMain = makeTab("kaitun", "KAITUN")
+
+addButton(pMain, "🔥  BẬT KAITUN (tự làm hết)", Color3.fromRGB(120, 26, 58), function()
+    CFG.kaitun = true
+    CFG.bootDelay = 4
+    Safe.bootUntil = os.clock() + 4
+    applyPreset()
+    notify("KAITUN bật — đi bộ tới mục tiêu, không spam remote", 5)
+    log("bật kaitun")
+end, 40)
+
+addButton(pMain, "⏸  DỪNG", Color3.fromRGB(40, 40, 52), function()
+    CFG.kaitun = false
+    notify("Đã dừng", 3)
+    log("dừng")
+end, 30)
+
+addButton(pMain, "🩹  FIX NGAY (về mức an toàn, tắt dịch chuyển)", Color3.fromRGB(38, 70, 90), function()
+    CFG.safeLevel = 1
+    CFG.useTP = false
     CFG.speedOn = false
-    CFG.fly = false
-    CFG.noclip = false
-    rebuildCache()
-    notify("KAITUN FULL: đang tự làm hết (safe mode, không kick) — treo máy là được", 5)
-end, Color3.fromRGB(90, 24, 48))
+    applyPreset()
+    pause(3, "đang reset an toàn")
+    notify("Đã về mức an toàn nhất", 4)
+    log("fix ngay: mức 1, đi bộ")
+end, 32)
 
-section(pK, "FARM")
-toggle(pK, "Auto Farm (breakable / chest)", CFG.farm, function(v) CFG.farm = v end)
-box(pK, "Tốc độ farm - giây (0.12 mặc định safe, lag thì 0.2)", tostring(CFG.farmDelay), function(txt)
-    local n = tonumber(txt)
-    if n and n >= 0.01 then CFG.farmDelay = n end
-end)
+addToggle(pMain, "Auto Farm (breakable / chest)", "farm")
+addToggle(pMain, "Auto Event 105 (rainbow / gumball / gift / party)", "event")
+addToggle(pMain, "Auto nhận thưởng (claim)", "claim")
+addToggle(pMain, "Auto Rank / Rebirth", "rank")
+addToggle(pMain, "Auto Shop (booth / stock / collector)", "store")
+addToggle(pMain, "Anti-AFK", "antiafk")
 
-section(pK, "CHỐNG KICK / RS SV")
-toggle(pK, "🛡 Safe mode (khuyên bật — tắt là dễ bị kick)", CFG.safeMode, function(v) CFG.safeMode = v end)
-box(pK, "Giãn cách teleport - giây (0.45 mặc định, hay kick thì 0.8)", tostring(CFG.tpCooldown), function(txt)
-    local n = tonumber(txt)
-    if n and n >= 0.1 then CFG.tpCooldown = n end
-end)
-button(pK, "🩹 Fix ngay (safe + tắt fly/noclip/rejoin)", function()
-    CFG.safeMode = true
-    CFG.autoRejoin = false
-    CFG.speedOn = false
-    CFG.fly = false
-    CFG.noclip = false
-    CFG.farmDelay = math.max(tonumber(CFG.farmDelay) or 0, 0.12)
-    CFG.tpCooldown = math.max(tonumber(CFG.tpCooldown) or 0, 0.45)
-    pcall(stopFly)
-    local hum = getHum()
-    if hum then
-        hum.WalkSpeed = 16
-        hum.PlatformStand = false
-    end
-    notify("Đã bật safe mode + tắt mấy cái dễ kick. Treo lại thử.", 5)
-end, Color3.fromRGB(28, 60, 46))
-toggle(pK, "Farm thêm kiểu click chuột (dự phòng)", false, function(v)
-    CFG.farmMode = v and "Both" or "Prompt"
-end)
+local statusLabel = addNote(pMain, "...")
 
-section(pK, "NHẬN THƯỞNG")
-toggle(pK, "Auto Claim (reward / mail / season)", CFG.claim, function(v) CFG.claim = v end)
-toggle(pK, "Auto Rank / Rebirth", CFG.rank, function(v) CFG.rank = v end)
-toggle(pK, "Auto Egg", CFG.egg, function(v) CFG.egg = v end)
-box(pK, "Tên egg muốn hatch (vd: Gumball Egg)", CFG.eggName, function(txt) CFG.eggName = txt end)
+--=====================================================================
+-- PAGE: AN TOÀN (chống kick)
+--=====================================================================
+local pSafe = makeTab("safe", "SAFE")
 
-section(pK, "LEADERBOARD (cập nhật liên tục)")
-toggle(pK, "Theo dõi LB liên tục", CFG.lbTrack, function(v) CFG.lbTrack = v end)
-box(pK, "Chu kỳ cập nhật - giây (mặc định 6)", tostring(CFG.lbRate), function(txt)
-    local n = tonumber(txt)
-    if n and n >= 1 then CFG.lbRate = n end
-end)
-toggle(pK, "Auto climb (bám điểm LB)", CFG.climb, function(v) CFG.climb = v end)
-button(pK, "Cập nhật LB ngay", function()
-    pollLB()
-    notify("LB: " .. tostring(LB.source) .. " · " .. tostring(#LB.rows) .. " dòng", 3)
-end)
+addNote(pSafe, "Mức càng thấp càng khó bị đá. Mức 3 chỉ nên dùng khi đã chạy ổn định.")
 
-section(pK, "KHÁC")
-button(pK, "Quét lại map (reset cache)", function()
-    Cache.built = 0
-    rebuildCache()
-    pcall(indexRemotes)
-    notify("Đã quét lại map", 2)
-end)
-box(pK, "Thêm từ khoá farm (tên object mới của upd)", "", function(txt)
-    local t = lower(txt)
-    if t ~= "" and not hasAny(t, KW.farm) then
-        table.insert(KW.farm, t)
-        Cache.built = 0
-        notify("Đã thêm: " .. t, 2)
+addButton(pSafe, "MỨC 1 · chậm nhất (khuyên dùng khi hay bị đá)", Color3.fromRGB(30, 90, 60), function()
+    CFG.safeLevel = 1
+    applyPreset()
+    log("mức an toàn 1")
+end, 30)
+
+addButton(pSafe, "MỨC 2 · vừa", Color3.fromRGB(45, 60, 80), function()
+    CFG.safeLevel = 2
+    applyPreset()
+    log("mức an toàn 2")
+end, 28)
+
+addButton(pSafe, "MỨC 3 · nhanh (dễ bị đá hơn)", Color3.fromRGB(80, 46, 46), function()
+    CFG.safeLevel = 3
+    applyPreset()
+    log("mức an toàn 3")
+end, 28)
+
+addToggle(pSafe, "Dịch chuyển (teleport) — TẮT là an toàn nhất", "useTP", function(v)
+    if v then
+        notify("Bật dịch chuyển = dễ bị anti-cheat đá hơn nhiều", 5)
+        log("bật teleport (rủi ro cao)")
+    else
+        log("tắt teleport, quay về đi bộ")
     end
 end)
-button(pK, "Teleport tới breakable gần nhất", function()
-    local e = nearest({ "farm" }, 9000)
-    if e and e.lastPos then blink(e.lastPos) else notify("Không thấy breakable", 2) end
-end)
-button(pK, "Ẩn / hiện menu (RightShift)", function() main.Visible = not main.Visible end)
+
+addToggle(pSafe, "Tăng tốc chạy (cap 24)", "speedOn")
+
+addButton(pSafe, "Quét lại map (tìm object mới)", Color3.fromRGB(44, 44, 60), function()
+    rebuildCache()
+    notify("Đã quét lại map", 3)
+end, 30)
+
+addNote(pSafe, "Nếu bị đá, xem dòng cuối ở tab NHẬT KÝ: có chữ 'BỊ KICK: ...' là do anti-cheat của game, không phải do mạng.")
 
 --=====================================================================
--- TAB: UPD 105
+-- PAGE: NHẬT KÝ
 --=====================================================================
-local pU = makeTab("upd105", "UPD 105")
-section(pU, "GUMBALL RUSH (5/12)")
-toggle(pU, "Giant Rainbow — phá 10 chest", CFG.rainbow, function(v) CFG.rainbow = v end)
-toggle(pU, "Gumball Machine — quay liên tục", CFG.gumball, function(v) CFG.gumball = v end)
-toggle(pU, "Anniversary Gift — nhận hết (tối đa 16)", CFG.anniv, function(v) CFG.anniv = v end)
-toggle(pU, "Street Party — tự bán cho collector", CFG.party, function(v) CFG.party = v end)
-toggle(pU, "Tier III Boost trước party", CFG.boosts, function(v) CFG.boosts = v end)
-button(pU, "Teleport tới Giant Rainbow", function()
-    local e = nearest({ "gumball", "event" }, 12000)
-    if e and e.lastPos then blink(e.lastPos) else notify("Rainbow chưa mở (2 tiếng/lần, mở 45 phút)", 3) end
-end)
-button(pU, "Teleport tới Gumball Machine", function()
-    local e = nearest({ "gumball" }, 12000)
-    if e and e.lastPos then blink(e.lastPos) else notify("Không thấy máy gumball", 2) end
-end)
-button(pU, "Teleport tới Anniversary Gift", function()
-    local e = nearest({ "anniv" }, 12000)
-    if e and e.lastPos then blink(e.lastPos) else notify("Không thấy pad gift", 2) end
-end)
-
-section(pU, "SQUISHY SHOP")
-toggle(pU, "Tự stock kệ booth", CFG.store, function(v) CFG.store = v end)
-toggle(pU, "Gộp box lên Celestial", CFG.combine, function(v) CFG.combine = v end)
-toggle(pU, "Mua upgrade / booth slot (tới 16)", CFG.upgrade, function(v) CFG.upgrade = v end)
-button(pU, "Bán hết cho khách ngay", function()
-    fireMatching({ "sell", "sellall", "collector", "customer" }, {}, 0)
-    notify("Đã bán", 2)
-end)
-
-section(pU, "TRẠNG THÁI EVENT")
-local evLabel = mk("TextLabel", {
-    Size = UDim2.new(1, 0, 0, 74),
-    BackgroundColor3 = Color3.fromRGB(24, 24, 32),
-    Text = "",
-    TextColor3 = Color3.fromRGB(210, 210, 225),
-    Font = Enum.Font.Code,
-    TextSize = 11,
-    TextXAlignment = Enum.TextXAlignment.Left,
-    TextWrapped = true,
-}, pU)
-mk("UICorner", { CornerRadius = UDim.new(0, 6) }, evLabel)
-mk("UIPadding", { PaddingLeft = UDim.new(0, 8), PaddingTop = UDim.new(0, 6) }, evLabel)
-
---=====================================================================
--- TAB: NHÂN VẬT
---=====================================================================
-local pC = makeTab("char", "NHÂN VẬT")
-section(pC, "DI CHUYỂN")
-toggle(pC, "Speed", CFG.speedOn, function(v) CFG.speedOn = v end)
-box(pC, "Tốc độ (mặc định 50)", tostring(CFG.speedValue), function(txt)
-    local n = tonumber(txt)
-    if n then CFG.speedValue = n end
-end)
-toggle(pC, "Fly (WASD + Space/Ctrl)", CFG.fly, function(v) CFG.fly = v end)
-toggle(pC, "Noclip", CFG.noclip, function(v) CFG.noclip = v end)
-toggle(pC, "Anti-AFK", CFG.antiafk, function(v) CFG.antiafk = v end)
-toggle(pC, "Auto Rejoin khi map trống", CFG.autoRejoin, function(v) CFG.autoRejoin = v end)
-button(pC, "Teleport về Spawn", function()
-    local sp = WS:FindFirstChildOfClass("SpawnLocation")
-    if sp then blink(sp.Position) end
-end)
-
-section(pC, "TỐI ƯU FPS")
-toggle(pC, "Xoá particle / texture", CFG.noFx, function(v)
-    CFG.noFx = v
-    applyOptimize()
-end)
-toggle(pC, "Hạ sáng / tắt bóng", CFG.lowLight, function(v)
-    CFG.lowLight = v
-    applyOptimize()
-end)
-toggle(pC, "Ẩn người chơi khác", CFG.hideOthers, function(v)
-    CFG.hideOthers = v
-    setOthers(v)
-end)
-toggle(pC, "Tắt render 3D (FPS cao nhất)", CFG.noRender, function(v)
-    CFG.noRender = v
-    setRender(v)
-end)
-toggle(pC, "ESP vật phẩm", CFG.esp, function(v)
-    CFG.esp = v
-    drawEsp()
-end)
-button(pC, "⚡ FULL COMBO TỐI ƯU", function()
-    CFG.noFx = true
-    CFG.lowLight = true
-    CFG.hideOthers = true
-    CFG.antiafk = true
-    applyOptimize()
-    notify("Full combo tối ưu: FPS lên rõ", 3)
-end, Color3.fromRGB(28, 60, 46))
-
---=====================================================================
--- TAB: LB
---=====================================================================
-local pL = makeTab("lb", "LB")
-section(pL, "BẢNG XẾP HẠNG — LIVE")
-local lbHead = mk("TextLabel", {
-    Size = UDim2.new(1, 0, 0, 22),
+local pLog = makeTab("log", "LOG")
+local logBox = mk("TextLabel", {
+    Size = UDim2.new(1, -6, 0, 0),
+    AutomaticSize = Enum.AutomaticSize.Y,
     BackgroundTransparency = 1,
-    Text = "đang tải...",
-    TextColor3 = Color3.fromRGB(255, 150, 190),
+    Text = "...",
+    TextWrapped = true,
+    TextColor3 = Color3.fromRGB(175, 185, 200),
     Font = Enum.Font.Code,
-    TextSize = 11,
-    TextXAlignment = Enum.TextXAlignment.Left,
-}, pL)
-local lbBody = mk("TextLabel", {
-    Size = UDim2.new(1, 0, 0, 210),
-    BackgroundColor3 = Color3.fromRGB(22, 22, 30),
-    Text = "",
-    TextColor3 = Color3.fromRGB(215, 215, 230),
-    Font = Enum.Font.Code,
-    TextSize = 11,
+    TextSize = 10,
     TextXAlignment = Enum.TextXAlignment.Left,
     TextYAlignment = Enum.TextYAlignment.Top,
-    TextWrapped = true,
-}, pL)
-mk("UICorner", { CornerRadius = UDim.new(0, 6) }, lbBody)
-mk("UIPadding", { PaddingLeft = UDim.new(0, 8), PaddingTop = UDim.new(0, 6) }, lbBody)
+    LayoutOrder = nextOrder(),
+}, pLog)
 
-section(pL, "TIẾN ĐỘ CỦA BẠN")
-local myLabel = mk("TextLabel", {
-    Size = UDim2.new(1, 0, 0, 88),
-    BackgroundColor3 = Color3.fromRGB(22, 22, 30),
-    Text = "",
-    TextColor3 = Color3.fromRGB(190, 235, 210),
-    Font = Enum.Font.Code,
-    TextSize = 11,
-    TextXAlignment = Enum.TextXAlignment.Left,
-    TextYAlignment = Enum.TextYAlignment.Top,
-    TextWrapped = true,
-}, pL)
-mk("UICorner", { CornerRadius = UDim.new(0, 6) }, myLabel)
-mk("UIPadding", { PaddingLeft = UDim.new(0, 8), PaddingTop = UDim.new(0, 6) }, myLabel)
+addButton(pLog, "Xoá nhật ký", Color3.fromRGB(44, 44, 60), function()
+    Safe.logs = {}
+end, 28)
 
-button(pL, "Làm mới bảng ngay", function() pollLB() end)
-box(pL, "Chu kỳ cập nhật (giây)", tostring(CFG.lbRate), function(txt)
-    local n = tonumber(txt)
-    if n and n >= 1 then CFG.lbRate = n end
+addNote(pLog, "Hub v4: không bắn remote rỗng, không chạy 5 luồng teleport song song như v3.")
+
+--=====================================================================
+-- PAGE: HIỆU NĂNG
+--=====================================================================
+local pOpt = makeTab("opt", "FPS")
+
+addToggle(pOpt, "Tắt hiệu ứng (particle / trail / beam)", "noFx", function(v)
+    stripFx(v)
+end)
+addToggle(pOpt, "Hạ ánh sáng + sương", "lowLight", function(v)
+    lowLight(v)
+end)
+addToggle(pOpt, "Ẩn người chơi khác", "hideOthers", function(v)
+    hideOthers(v)
 end)
 
---=====================================================================
--- TAB: KHÁC
---=====================================================================
-local pO = makeTab("other", "KHÁC")
-section(pO, "THÔNG TIN")
-local infoLabel = mk("TextLabel", {
-    Size = UDim2.new(1, 0, 0, 120),
-    BackgroundColor3 = Color3.fromRGB(22, 22, 30),
-    Text = "",
-    TextColor3 = Color3.fromRGB(200, 200, 215),
-    Font = Enum.Font.Code,
-    TextSize = 11,
-    TextXAlignment = Enum.TextXAlignment.Left,
-    TextYAlignment = Enum.TextYAlignment.Top,
-    TextWrapped = true,
-}, pO)
-mk("UICorner", { CornerRadius = UDim.new(0, 6) }, infoLabel)
-mk("UIPadding", { PaddingLeft = UDim.new(0, 8), PaddingTop = UDim.new(0, 6) }, infoLabel)
-
-section(pO, "CÔNG CỤ")
-button(pO, "Tắt hết auto (farm/event/shop)", function()
-    CFG.farm = false
-    CFG.rainbow = false
-    CFG.gumball = false
-    CFG.anniv = false
-    CFG.party = false
-    CFG.store = false
-    CFG.combine = false
-    CFG.upgrade = false
-    CFG.claim = false
-    CFG.rank = false
-    CFG.egg = false
-    CFG.boosts = false
-    notify("Đã tắt auto. Bật lại bằng nút KAITUN FULL", 3)
-end)
-button(pO, "Destroy Hub (xoá hết)", function()
-    running = false
-    pcall(function() gui:Destroy() end)
-    clearEsp()
-    stopFly()
-end, Color3.fromRGB(70, 24, 30))
+addButton(pOpt, "⚡ Tối ưu nhanh (1 bấm)", Color3.fromRGB(40, 70, 90), function()
+    CFG.noFx = true
+    CFG.lowLight = true
+    stripFx(true)
+    lowLight(true)
+    notify("Đã tối ưu", 3)
+end, 32)
 
 --=====================================================================
--- HUD LOOP
+-- PAGE: KHÁC
+--=====================================================================
+local pMisc = makeTab("misc", "KHÁC")
+
+addInput(pMisc, "Tên egg muốn hatch", "eggName")
+
+addToggle(pMisc, "Auto hatch egg (bật sau khi điền tên)", "egg")
+
+addButton(pMisc, "Ẩn / hiện menu", Color3.fromRGB(44, 44, 60), function()
+    main.Visible = not main.Visible
+    reopen.Visible = not main.Visible
+end, 30)
+
+addNote(pMisc, "v4 · lõi viết lại: 1 luồng hành động, không remote, mặc định đi bộ. Đổi mức an toàn ở tab AN TOÀN.")
+
+--=====================================================================
+-- HUD UPDATE
 --=====================================================================
 task.spawn(function()
-    local frames, last = 0, os.clock()
-    local lastActions, lastT = Stats.actions, os.clock()
     while running do
-        frames = frames + 1
-        local now = os.clock()
-        if now - last >= 1 then
-            Stats.fps = math.floor(frames / (now - last) + 0.5)
-            frames = 0
-            last = now
-        end
-        if now - lastT >= 1 then
-            Stats.aps = math.floor((Stats.actions - lastActions) / (now - lastT) + 0.5)
-            lastActions, lastT = Stats.actions, now
-        end
         pcall(function()
-            hud.Text = string.format("FPS %d | act/s %d | break %d | sale %d | token %d",
-                Stats.fps, Stats.aps, Stats.breaks, Stats.sales, Stats.tokens)
-            evLabel.Text = string.format(
-                "Rainbow  : %d chest\nGumball  : %d quay\nSale     : %d\nHatch    : %d\nTarget   : %s",
-                Rainbow.chests, Stats.tokens, Stats.sales, Stats.hatches, tostring(Stats.target)
-            )
-            local lines = {}
-            if #LB.rows > 0 then
-                lbHead.Text = string.format("nguồn: %s · %s · cập nhật %ds", tostring(LB.source), "live", math.floor(CFG.lbRate))
-                for i = 1, math.min(#LB.rows, 10) do
-                    lines[#lines + 1] = string.format("%2d. %-16s %s", i, tostring(LB.rows[i].name), fmt(LB.rows[i].score))
-                end
-            else
-                lbHead.Text = "nguồn: local (game chưa trả bảng) · vẫn theo dõi liên tục"
-                lines[#lines + 1] = "Chưa lấy được bảng từ game — hiển thị tiến độ của bạn:"
-                lines[#lines + 1] = string.format("break %d · sale %d · hatch %d", Stats.breaks, Stats.sales, Stats.hatches)
-                lines[#lines + 1] = string.format("điểm nội bộ: %s", fmt(LB.myScore))
+            local st = "OFF"
+            if CFG.kaitun then
+                st = Stats.paused and "NGHỈ" or "CHẠY"
             end
-            lbBody.Text = table.concat(lines, "\n")
-            myLabel.Text = string.format(
-                "Hạng của bạn : %s\nĐiểm nội bộ  : %s\nTốc độ       : %s / phút\nSale         : %d\nBreak        : %d\nHatch        : %d",
-                tostring(LB.myRank), fmt(LB.myScore), fmt(math.floor(LB.rate)), Stats.sales, Stats.breaks, Stats.hatches
-            )
-            infoLabel.Text = string.format(
-                "Coins    : %s\nDiamonds : %s\nPets     : %s\nCache    : %d prompt\nAct      : %d\nChạy     : %s",
-                tostring(getStat("coin") or "?"),
-                tostring(getStat("diamond") or "?"),
-                tostring(getStat("pet") or "?"),
-                Cache.count,
-                Stats.actions,
-                tostring(running)
-            )
+            hud.Text = string.format("FPS %d · PING %dms · %s · %d/s · %s",
+                Stats.fps, Stats.ping, st, Stats.aps, tostring(Stats.target))
+
+            logBox.Text = (#Safe.logs > 0) and table.concat(Safe.logs, "\n") or "chưa có gì"
+
+            if statusLabel then
+                statusLabel.Text = "Mục tiêu: " .. tostring(Stats.target) ..
+                    "\nHành động: " .. tostring(Stats.actions) .. "  ·  " .. tostring(Stats.aps) .. "/s" ..
+                    "\nNhịp: " .. string.format("%.2fs", curGap()) .. "  ·  Tầm: " .. tostring(CFG.range) .. " stud" ..
+                    "\nChế độ: " .. (CFG.useTP and "dịch chuyển (rủi ro)" or "đi bộ (an toàn)")
+            end
         end)
         task.wait(1)
     end
 end)
 
--- ESP refresh
-task.spawn(function()
-    while running do
-        if CFG.esp then pcall(drawEsp) end
-        task.wait(4)
-    end
-end)
-
---=====================================================================
--- BOOT
---=====================================================================
 showTab("kaitun")
-closeBtn.MouseButton1Click:Connect(function() main.Visible = false end)
-UIS.InputBegan:Connect(function(input, gp)
-    if gp then return end
-    if input.KeyCode == Enum.KeyCode.RightShift then
-        main.Visible = not main.Visible
-    end
-end)
+applyPreset()
 
-task.spawn(function()
-    pcall(applyOptimize)
-    pcall(function() setRender(CFG.noRender) end)
-end)
-
-getgenv().HN_Hub.Cache = Cache
-getgenv().HN_Hub.LB = LB
-getgenv().HN_Hub.notify = notify
-
-notify("HN Hub Kaitun v3.1 (safe mode bật sẵn) — upd 105. RightShift ẩn/hiện", 5)
+log("v4 sẵn sàng — mặc định đi bộ, không spam remote")
+notify("HN Hub v4 (no-kick) đã load. Bấm 🔥 BẬT KAITUN", 5)
