@@ -26,9 +26,13 @@ local running = true
 local CFG = {
     -- farm
     farm       = true,
-    farmDelay  = 0.03,
+    farmDelay  = 0.12,
     farmMode   = "Both",      -- Prompt / Click / Both
     range      = 6000,
+    -- chống kick / rs sv
+    safeMode   = true,        -- true = nhịp chậm, teleport chia bước, không spam
+    tpCooldown = 0.45,        -- giây giữa 2 lần dịch chuyển
+    maxStep    = 220,         -- stud mỗi bước nhảy (safe mode)
     -- upd 105
     rainbow    = true,        -- phá 10 chest Giant Rainbow theo thứ tự
     gumball    = true,        -- quay Gumball Machine
@@ -109,13 +113,86 @@ local function myPos()
     return Vector3.new(0, 0, 0)
 end
 
+--=====================================================================
+-- SAFE ENGINE  (chống kick / về lại server = "rs sv")
+--=====================================================================
+local Safe = {
+    lastTp   = 0,
+    tpCount  = 0,
+    winStart = os.clock(),
+    kicked   = false,
+    reason   = "",
+    bootAt   = os.clock() + 5,   -- chờ map load xong mới farm, tránh kick ngay lúc vào
+}
+
+local function booted()
+    return os.clock() >= Safe.bootAt
+end
+
+-- bắt lý do bị kick để biết có phải anti-cheat của game không
+pcall(function()
+    local oldKick = LP.Kick
+    LP.Kick = function(self, msg)
+        Safe.kicked = true
+        Safe.reason = tostring(msg or "")
+        notify("BỊ KICK: " .. Safe.reason, 10)
+        return oldKick(self, msg)
+    end
+end)
+
+local function tpWait()
+    local base = CFG.safeMode and (tonumber(CFG.tpCooldown) or 0.45) or 0.05
+    local now = os.clock()
+    if now - Safe.winStart > 5 then
+        Safe.winStart = now
+        Safe.tpCount = 0
+    end
+    -- nhảy nhiều trong 5 giây thì tự giãn thêm, tránh anti-cheat gọi tên
+    local extra = (CFG.safeMode and Safe.tpCount > 10) and 0.45 or 0
+    local gap = base + extra
+    local left = gap - (now - Safe.lastTp)
+    if left > 0 then task.wait(left) end
+    Safe.lastTp = os.clock()
+    Safe.tpCount = Safe.tpCount + 1
+end
+
 local function blink(pos)
     local hrp = getHRP()
     if not hrp or not pos then return false end
+    local dist = (pos - hrp.Position).Magnitude
+    if dist < 4 then return true end
+
+    -- safe mode: đi xa thì chia nhiều bước nhỏ thay vì một cú nhảy 5000 stud
+    if CFG.safeMode and dist > (tonumber(CFG.maxStep) or 220) then
+        local from = hrp.Position
+        local steps = math.ceil(dist / (tonumber(CFG.maxStep) or 220))
+        if steps > 12 then steps = 12 end
+        local dirv = pos - from
+        for i = 1, steps do
+            local h = getHRP()
+            if not h then return false end
+            local target = from + dirv * (i / steps)
+            tpWait()
+            pcall(function()
+                h.CFrame = CFrame.new(target + Vector3.new(0, 3.2, 0))
+                h.AssemblyLinearVelocity = Vector3.zero
+            end)
+            task.wait(CFG.safeMode and 0.06 or 0.01)
+        end
+        return true
+    end
+
+    tpWait()
     return pcall(function()
         hrp.CFrame = CFrame.new(pos + Vector3.new(0, 3.2, 0))
-        hrp.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+        hrp.AssemblyLinearVelocity = Vector3.zero
     end)
+end
+
+local function farmSleep()
+    local d = tonumber(CFG.farmDelay) or 0.12
+    if CFG.safeMode and d < 0.12 then d = 0.12 end
+    task.wait(d)
 end
 
 local function clickAt(worldPos)
@@ -317,8 +394,8 @@ end
 task.spawn(function()
     rebuildCache()
     while running do
-        task.wait(45)
-        if os.clock() - Cache.built > 40 then rebuildCache() end
+        task.wait(CFG.safeMode and 120 or 45)
+        if os.clock() - Cache.built > (CFG.safeMode and 110 or 40) then rebuildCache() end
     end
 end)
 
@@ -389,7 +466,7 @@ local function useEntry(e)
         local hrp = getHRP()
         if not hrp or (pos - hrp.Position).Magnitude > 6 then blink(pos) end
     end
-    task.wait(0.02)
+    task.wait(CFG.safeMode and 0.12 or 0.02)
     local ok = fireProximity(e.prompt)
     if not ok and pos then clickAt(pos) end
     Stats.actions = Stats.actions + 1
@@ -434,6 +511,8 @@ end)
 local function fireMatching(patterns, args, throttle)
     local now = os.clock()
     local fired = 0
+    local gap = throttle or 0.6
+    if CFG.safeMode then gap = gap * 1.8 end
     for i = 1, #Remotes do
         local r = Remotes[i]
         if r and r.Parent then
@@ -441,7 +520,7 @@ local function fireMatching(patterns, args, throttle)
             for j = 1, #patterns do
                 if string.find(nm, patterns[j], 1, true) then
                     local key = nm .. "#" .. tostring(j)
-                    if now - (FireClock[key] or 0) >= (throttle or 0.6) then
+                    if now - (FireClock[key] or 0) >= gap then
                         FireClock[key] = now
                         pcall(function()
                             if r:IsA("RemoteEvent") then
@@ -465,7 +544,7 @@ end
 --=====================================================================
 task.spawn(function()
     while running do
-        if CFG.farm then
+        if CFG.farm and booted() then
             local ok = pcall(function()
                 local e = nearest({ "farm" }, CFG.range)
                 if e then
@@ -482,7 +561,7 @@ task.spawn(function()
             end)
             if not ok then Stats.last = "farm: loi nhe" end
         end
-        task.wait(CFG.farmDelay)
+        farmSleep()
     end
 end)
 
@@ -886,9 +965,11 @@ task.spawn(function()
         pcall(function()
             local hum = getHum()
             if hum then
-                hum.WalkSpeed = CFG.speedOn and CFG.speedValue or 16
+                local spd = CFG.speedValue or 50
+                if CFG.safeMode and spd > 60 then spd = 60 end
+                hum.WalkSpeed = CFG.speedOn and spd or 16
                 hum.JumpPower = CFG.speedOn and 60 or 50
-                if CFG.noclip then
+                if CFG.noclip and not CFG.safeMode then
                     local c = LP.Character
                     if c then
                         for _, p in pairs(c:GetDescendants()) do
@@ -929,7 +1010,7 @@ task.spawn(function()
     local idle = os.clock()
     local lastPlace = Stats.actions
     while running do
-        if CFG.autoRejoin then
+        if CFG.autoRejoin and not CFG.safeMode then
             if Stats.actions ~= lastPlace then
                 lastPlace = Stats.actions
                 idle = os.clock()
@@ -1352,16 +1433,44 @@ button(pK, "🔥  BẬT KAITUN FULL (làm hết)", function()
     CFG.noFx = true
     CFG.lowLight = true
     CFG.antiafk = true
+    CFG.safeMode = true
+    CFG.autoRejoin = false
+    CFG.speedOn = false
+    CFG.fly = false
+    CFG.noclip = false
     rebuildCache()
-    notify("KAITUN FULL: đang tự làm hết, treo máy là được", 5)
+    notify("KAITUN FULL: đang tự làm hết (safe mode, không kick) — treo máy là được", 5)
 end, Color3.fromRGB(90, 24, 48))
 
 section(pK, "FARM")
 toggle(pK, "Auto Farm (breakable / chest)", CFG.farm, function(v) CFG.farm = v end)
-box(pK, "Tốc độ farm - giây (0.03 mặc định, lag thì 0.06)", tostring(CFG.farmDelay), function(txt)
+box(pK, "Tốc độ farm - giây (0.12 mặc định safe, lag thì 0.2)", tostring(CFG.farmDelay), function(txt)
     local n = tonumber(txt)
     if n and n >= 0.01 then CFG.farmDelay = n end
 end)
+
+section(pK, "CHỐNG KICK / RS SV")
+toggle(pK, "🛡 Safe mode (khuyên bật — tắt là dễ bị kick)", CFG.safeMode, function(v) CFG.safeMode = v end)
+box(pK, "Giãn cách teleport - giây (0.45 mặc định, hay kick thì 0.8)", tostring(CFG.tpCooldown), function(txt)
+    local n = tonumber(txt)
+    if n and n >= 0.1 then CFG.tpCooldown = n end
+end)
+button(pK, "🩹 Fix ngay (safe + tắt fly/noclip/rejoin)", function()
+    CFG.safeMode = true
+    CFG.autoRejoin = false
+    CFG.speedOn = false
+    CFG.fly = false
+    CFG.noclip = false
+    CFG.farmDelay = math.max(tonumber(CFG.farmDelay) or 0, 0.12)
+    CFG.tpCooldown = math.max(tonumber(CFG.tpCooldown) or 0, 0.45)
+    pcall(stopFly)
+    local hum = getHum()
+    if hum then
+        hum.WalkSpeed = 16
+        hum.PlatformStand = false
+    end
+    notify("Đã bật safe mode + tắt mấy cái dễ kick. Treo lại thử.", 5)
+end, Color3.fromRGB(28, 60, 46))
 toggle(pK, "Farm thêm kiểu click chuột (dự phòng)", false, function(v)
     CFG.farmMode = v and "Both" or "Prompt"
 end)
@@ -1676,4 +1785,4 @@ getgenv().HN_Hub.Cache = Cache
 getgenv().HN_Hub.LB = LB
 getgenv().HN_Hub.notify = notify
 
-notify("HN Hub Kaitun v3 loaded — upd 105. RightShift ẩn/hiện", 5)
+notify("HN Hub Kaitun v3.1 (safe mode bật sẵn) — upd 105. RightShift ẩn/hiện", 5)
